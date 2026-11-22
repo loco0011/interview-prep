@@ -165,3 +165,163 @@ Persistence: **RDB** snapshots and/or **AOF** log. Eviction policies like `allke
 ### Replication vs sharding {senior}
 - **Replication**: copies of the same data on several servers. A primary takes writes; **read replicas** take reads. Improves read scaling and availability. Watch **replication lag**: read-your-own-writes may need the primary.
 - **Sharding / partitioning**: split data across servers by a **shard key** (user_id, region). Scales writes and storage, but cross-shard queries and transactions get hard. Pick a key that spreads load evenly.
+
+
+## Practical SQL
+
+Use this employee fixture for the questions below. The ranking queries use MySQL 8 and PostgreSQL-compatible syntax.
+
+```sql
+CREATE TABLE employees (
+    id INT PRIMARY KEY,
+    department_id INT NOT NULL,
+    salary INT
+);
+
+INSERT INTO employees (id, department_id, salary) VALUES
+    (1, 10, 120000), (2, 10, 120000), (3, 10, 90000),
+    (4, 20, 90000), (5, 20, 80000), (6, 20, 80000),
+    (7, 20, NULL), (8, 30, NULL);
+```
+
+### Find the highest-paid employees, including ties {basic, hot}
+Return IDs 1 and 2 from the fixture. Ignore unknown salaries. Return zero rows if every salary is NULL.
+
+**Brute force — compare each employee with all employees who earn more.** The join may generate a large intermediate result when many employees have different salaries.
+
+```sql
+SELECT e.id, e.salary
+FROM employees AS e
+LEFT JOIN employees AS higher ON higher.salary > e.salary
+WHERE e.salary IS NOT NULL AND higher.id IS NULL
+ORDER BY e.id;
+```
+
+**Optimized — find the maximum once, then match employees.** An index on `salary` can help locate the maximum and its matching rows.
+
+```sql
+SELECT id, salary
+FROM employees
+WHERE salary = (SELECT MAX(salary) FROM employees)
+ORDER BY id;
+```
+
+**Without aggregate or window functions — use NOT EXISTS.** The database can stop looking once it finds a higher salary.
+
+```sql
+SELECT e.id, e.salary
+FROM employees AS e
+WHERE e.salary IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1
+      FROM employees AS higher
+      WHERE higher.salary > e.salary
+  )
+ORDER BY e.id;
+```
+
+### Find the second- and third-highest distinct salaries {mid, hot}
+The fixture's first three distinct salaries are 120000, 90000 and 80000. Rank 2 should return 90000 and rank 3 should return 80000. Each salary should appear once. If a rank is unavailable, return zero rows for that rank.
+
+**Brute force — count the distinct salaries above each candidate.** A salary with exactly one higher distinct salary has rank 2. Use `= 2` for rank 3. Repeated correlated counts can be expensive.
+
+```sql
+SELECT DISTINCT e.salary
+FROM employees AS e
+WHERE e.salary IS NOT NULL
+  AND (
+      SELECT COUNT(DISTINCT higher.salary)
+      FROM employees AS higher
+      WHERE higher.salary > e.salary
+  ) = 1;
+```
+
+**Optimized — deduplicate once and rank the salary values.** `DENSE_RANK()` assigns consecutive ranks. This query returns both requested ranks.
+
+```sql
+WITH distinct_salaries AS (
+    SELECT DISTINCT salary
+    FROM employees
+    WHERE salary IS NOT NULL
+), ranked AS (
+    SELECT salary, DENSE_RANK() OVER (ORDER BY salary DESC) AS salary_rank
+    FROM distinct_salaries
+)
+SELECT salary_rank, salary
+FROM ranked
+WHERE salary_rank IN (2, 3)
+ORDER BY salary_rank;
+```
+
+**Without window functions — sort distinct salaries and skip the higher ones.** Use `OFFSET 1` for second highest and `OFFSET 2` for third highest.
+
+```sql
+SELECT DISTINCT salary
+FROM employees
+WHERE salary IS NOT NULL
+ORDER BY salary DESC
+LIMIT 1 OFFSET 2;
+```
+
+> [!tip] On the original employee rows, order the window by salary alone to preserve ties. For 120000, 120000, 90000, the ranks are 1, 1, 2 with DENSE_RANK and 1, 1, 3 with RANK. ROW_NUMBER gives a unique number to each employee. Use employee ID in the final ORDER BY for deterministic display without breaking salary ties.
+
+### Find everyone in the top two salary bands per department {mid, hot}
+Include every tie and ignore NULL salaries. With the fixture, department 10 returns IDs 1, 2, and 3, and department 20 returns IDs 4, 5, and 6. Department 30 has no known salary and returns no rows.
+
+**Brute force — count distinct higher salaries for each employee in their own department.** An index on `(department_id, salary)` can help the correlated range lookup.
+
+```sql
+SELECT e.department_id, e.id, e.salary
+FROM employees AS e
+WHERE e.salary IS NOT NULL
+  AND (
+      SELECT COUNT(DISTINCT higher.salary)
+      FROM employees AS higher
+      WHERE higher.department_id = e.department_id
+        AND higher.salary > e.salary
+  ) < 2
+ORDER BY e.department_id, e.salary DESC, e.id;
+```
+
+**Optimized — rank each department in one window query.** `PARTITION BY` restarts the rank for every department.
+
+```sql
+WITH ranked AS (
+    SELECT department_id, id, salary,
+           DENSE_RANK() OVER (
+               PARTITION BY department_id ORDER BY salary DESC
+           ) AS salary_rank
+    FROM employees
+    WHERE salary IS NOT NULL
+)
+SELECT department_id, id, salary
+FROM ranked
+WHERE salary_rank <= 2
+ORDER BY department_id, salary DESC, id;
+```
+
+**Without window functions — compute the top two values per department.** Find each department's maximum, then its largest value below that maximum. Join those values back to the employee rows to preserve ties.
+
+```sql
+WITH first_salary AS (
+    SELECT department_id, MAX(salary) AS salary
+    FROM employees
+    WHERE salary IS NOT NULL
+    GROUP BY department_id
+), second_salary AS (
+    SELECT e.department_id, MAX(e.salary) AS salary
+    FROM employees AS e
+    JOIN first_salary AS highest
+      ON highest.department_id = e.department_id AND e.salary < highest.salary
+    GROUP BY e.department_id
+), top_salaries AS (
+    SELECT department_id, salary FROM first_salary
+    UNION ALL
+    SELECT department_id, salary FROM second_salary
+)
+SELECT e.department_id, e.id, e.salary
+FROM employees AS e
+JOIN top_salaries AS top_salary
+  ON top_salary.department_id = e.department_id AND top_salary.salary = e.salary
+ORDER BY e.department_id, e.salary DESC, e.id;
+```
