@@ -493,6 +493,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .prose h4 { font: 700 1rem var(--f-display); color: var(--paper-ink); margin: 18px 0 0; }
 .prose :not(pre) > code { font: 500 .86em var(--f-mono); background: var(--paper-sub); color: var(--paper-ink); padding: 2px 6px; border-radius: 6px; border: 1px solid var(--paper-line); overflow-wrap: anywhere; }
 .prose a { color: var(--indigo); text-underline-offset: 3px; }
+.practice-reveal { border-top: 1px solid var(--paper-line); padding-top: 10px; }
+.practice-reveal > summary { cursor: pointer; font-weight: 600; color: var(--paper-ink); }
+.practice-reveal[open] > * + * { margin-top: 10px; }
 
 .code { border-radius: 18px; overflow: hidden; background: var(--black); }
 .code-bar { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px 8px 16px; font: 600 .72rem var(--f-mono); color: rgba(255, 255, 255, .55); text-transform: uppercase; letter-spacing: .08em; border-bottom: 1px solid rgba(255, 255, 255, .08); }

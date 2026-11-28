@@ -3,156 +3,130 @@ id: performance
 title: Performance
 short: Performance
 color: #14b8a6
-blurb: Backend, database and frontend performance: caching layers, query tuning, Core Web Vitals, bundle size, load testing and how to explain the numbers you improved.
+blurb: Use traces, query plans and browser timings to decide which change will help customers.
 ---
 
 ## Cheatsheet
-- ==Measure first, optimise second.== Use APM, profilers, slow query logs, Lighthouse.
-- Talk in **percentiles** (p95, p99), not averages.
-- Biggest backend wins: **indexes, fixing N+1, caching, queues, connection pooling**.
-- Cache layers: browser → CDN → reverse proxy → app (Redis) → DB buffer pool.
-- Core Web Vitals: **LCP < 2.5s**, **INP < 200ms**, **CLS < 0.1**.
-- Frontend wins: code splitting, smaller JS, image optimisation, lazy loading, preloading critical assets.
-- Long lists → **virtualization**; frequent events → **debounce/throttle**.
-- Pagination: **cursor/keyset** beats `OFFSET` on large tables.
-- Load test before big events (k6, JMeter, Artillery) and find the bottleneck.
+- Measure the slow step on the customer's critical path.
+- Concurrent resource use is approximately arrival rate times holding time in steady state.
+- Measure arrivals and completions separately when queues can grow.
 
 ## Backend
 
-### How do you approach a performance problem in general? {mid, hot}
-1. **Define the goal**: "checkout API p95 under 300ms".
-2. **Measure** where time goes: APM traces, profilers (clinic.js, Xdebug/Blackfire), slow query log.
-3. **Find the biggest bottleneck** (usually DB or external calls) and fix only that.
-4. **Verify** with the same measurement; check you didn't break anything.
-5. Repeat; add **monitoring/alerts** so regressions are caught.
+### The team has one day to speed up checkout. How do you choose the first change? {mid, hot, id=14i8is}
+Define a user-visible latency target, capture representative slow traces and find the longest work on the critical path. Change one thing and rerun the same workload. Compare errors and throughput as well as latency.
 
-> [!say] "I never optimise blind. I profile, fix the top bottleneck, measure again. In my last project fixing an N+1 and adding one composite index took the orders API from 1.8s to 220ms p95."
+#### Practice task
+Checkout takes 800 ms, including 600 ms waiting on shipping. What is the most you can save by perfecting everything else?
 
-### Explain caching strategies. {mid, hot}
-| Strategy | How it works | Good for |
-|---|---|---|
-| **Cache-aside** (lazy) | App reads cache; on miss loads DB and writes cache | Most read-heavy data |
-| **Write-through** | Write to cache and DB together | Data that must be fresh in cache |
-| **Write-behind** | Write to cache, DB updated later (async) | High write throughput, risk of loss |
-| **Read-through** | Cache library loads from DB itself | Simpler app code |
+> [!check] At most 200 ms if the steps are sequential. Shipping alone already exceeds a 500 ms target.
 
-Plus: **TTL**, eviction policies (**LRU**, LFU), cache warming.
+### Which catalog fields would you cache on a product page, and for how long? {mid, hot, id=m7f5d8}
+Set freshness budgets separately. Descriptions can often tolerate stale reads, while stock and payable price require stronger checks at reservation and checkout. Scope cache keys to all inputs that change the response.
 
-```js
-async function getProduct(id) {
-  const key = `product:${id}`;
-  const hit = await redis.get(key);
-  if (hit) return JSON.parse(hit);
-  const product = await db.products.findById(id);
-  await redis.set(key, JSON.stringify(product), 'EX', 600);
-  return product;
-}
-```
+#### Practice task
+Two regions display different prices for the same SKU. What must the cache key and checkout include?
 
-### What is a cache stampede and how do you prevent it? {senior}
-A popular key expires and **thousands of requests miss at the same time**, all hitting the DB together.
+> [!check] Include the relevant pricing region or price-list version in the cache identity. Recalculate or verify the approved quote when charging.
 
-Prevent it with:
-- A **lock / single flight**: only one request rebuilds; the others wait or get the stale value.
-- **Stale-while-revalidate**: serve the old value while refreshing in the background.
-- **Random jitter** on TTLs so keys don't expire together.
-- **Pre-warm** hot keys before they expire.
+### A bestseller's cache entry expires and 2,000 requests hit the database. How do you stop the spike? {senior, id=1awxor}
+Coalesce concurrent refreshes for the same key. When the freshness contract allows it, serve the previous value while one caller refreshes. Spread expiries across unrelated keys with jitter.
 
-### What is connection pooling and why does it matter? {mid}
-Opening a DB connection is expensive (TCP + auth). A **pool** keeps connections open and reuses them.
+#### Practice task
+All requests target exactly one expired key. Which change directly reduces duplicate refreshes, jitter or coalescing?
 
-- Too small → requests wait for a connection. Too large → DB runs out of memory/connections (`max_connections`).
-- Many app instances × pool size must stay below the DB limit; use **PgBouncer / RDS Proxy** for many short-lived clients (serverless).
-- PHP-FPM uses one connection per worker; persistent connections are optional.
+> [!check] Coalescing limits the identical refresh work. Jitter helps when many different keys expire together.
 
-### How do you make API responses faster? {mid, hot}
-- Return **only needed fields**; paginate; compress responses (gzip/brotli).
-- Remove N+1, add indexes, cache expensive results.
-- Run independent calls **in parallel** (`Promise.all`).
-- Move non-critical work (emails, logs, analytics) to **queues**.
-- Use HTTP caching: `ETag`, `Cache-Control`, CDN for public GET endpoints.
-- Keep-alive connections, HTTP/2, servers close to users.
+### Pool wait is high, but increasing connections makes SQL slower. How would you size the pool? {mid, id=wofq1o}
+Measure how long each request holds a connection and how many queries the database can run efficiently. Limit total connections across replicas and shorten transactions. Bound waiting time to prevent an unbounded request queue.
+
+#### Practice task
+At 200 requests per second and 50 ms holding one connection per request, estimate average concurrent use.
+
+> [!check] About ten connections on average. Bursts, variance and database headroom determine a reasonable tested cap.
+
+### A mobile endpoint returns 2 MB of orders to display ten rows. Where would you cut latency? {mid, hot, id=1h8w1d}
+Page the data at the query boundary and project only fields the screen uses. This reduces database work, serialization, transfer and parsing. Measure the endpoint and client on a representative network.
+
+#### Practice task
+The client slices ten rows from 1,000 after downloading them. Which costs disappear if you only change the client slice?
+
+> [!check] The database read, serialization and transfer have already happened. Apply the limit before those steps.
 
 ## Database
 
-### How do you find and fix a slow SQL query? {mid, hot}
-1. Find it: **slow query log**, APM, `pg_stat_statements`, Laravel Telescope.
-2. Run **`EXPLAIN` / `EXPLAIN ANALYZE`**. Look for `type: ALL` (full table scan), large `rows`, `Using filesort`, `Using temporary`.
-3. Add the right **index** (often a composite one matching `WHERE` + `ORDER BY`).
-4. Rewrite: avoid `SELECT *`, avoid functions on indexed columns (`WHERE DATE(created_at) = ...` → use a range), avoid leading wildcards `LIKE '%abc'`.
-5. Reduce work: pagination, summary tables, caching.
+### A query returns 20 invoices but reads a million rows. What would convince you an index helps? {mid, hot, id=tw4lhl}
+Inspect the actual plan on representative data in a safe environment. Compare estimated and actual rows, filter selectivity, sort costs and buffers. Match the index to the query and measure its write overhead.
 
-```sql
--- Before: full scan
-SELECT * FROM orders WHERE user_id = 42 AND status = 'paid' ORDER BY created_at DESC LIMIT 20;
--- Fix: composite index matching filter + sort
-CREATE INDEX idx_orders_user_status_created ON orders (user_id, status, created_at);
-```
+#### Practice task
+The query filters by account and orders by creation time. Sketch a candidate index and the plan change you expect.
 
-### Why is `OFFSET` pagination slow? What's the alternative? {senior, hot}
-`LIMIT 20 OFFSET 1000000` makes the DB **read and throw away a million rows**. It gets slower the deeper you go, and rows shift if data changes between pages.
+> [!check] Start with account ID followed by creation time, with a tie-breaker if needed. Look for an ordered range scan that stops near the requested limit.
 
-**Keyset (cursor) pagination** remembers the last seen value:
+### Page 8,000 is slow and sometimes repeats rows. How would a cursor improve the contract? {senior, hot, id=1fa7b2}
+Offset pagination may scan past many rows and shifts under inserts. Use a stable total order such as descending (created_at, id), plus an index and a cursor containing both values. State whether the feed is live or snapshot-based.
 
-```sql
-SELECT * FROM orders WHERE id < :last_id ORDER BY id DESC LIMIT 20;
-```
+#### Practice task
+Two posts share a timestamp and the page ends at ID 42. For descending IDs, which tied rows come next?
 
-It uses the index directly, so it's fast at any depth. Trade-off: no "jump to page 500". Laravel: `cursorPaginate()`.
+> [!check] Tied rows with IDs below 42, followed by older timestamps. A timestamp-only cursor can skip tied rows.
 
 ## Frontend
 
-### What are Core Web Vitals and how do you improve them? {mid, hot}
-| Metric | Measures | Good | Improve by |
-|---|---|---|---|
-| **LCP** | Largest content visible | < 2.5s | Faster server/CDN, preload hero image, SSR, compress images |
-| **INP** | Response to interactions | < 200ms | Less JS on main thread, split long tasks, web workers |
-| **CLS** | Layout jumping | < 0.1 | Set width/height on images/ads, reserve space, `font-display` |
+### A mobile product page feels slow to appear, sluggish to tap and jumpy. Which signals separate those problems? {mid, hot, id=1lzf3m}
+Largest Contentful Paint measures when the largest eligible content appears. Interaction to Next Paint reflects responsiveness, and Cumulative Layout Shift reflects unexpected movement. Inspect real-user data by device, then reproduce the weakest signal in a trace.
 
-Measure in the field (real users, CrUX / `web-vitals` library) and in the lab (Lighthouse).
+#### Practice task
+The hero arrives late, a click waits behind a long task and an ad expands above the button. Match each symptom to a metric.
 
-### How do you reduce bundle size? {mid, hot}
-- **Analyse** first: `vite-bundle-visualizer`, `webpack-bundle-analyzer`.
-- **Code splitting** by route and for heavy components (`React.lazy`, dynamic `import()`).
-- **Tree-shaking**: import only what you use (`import debounce from 'lodash/debounce'`).
-- Replace heavy libraries (moment → dayjs, big chart libs → lighter ones).
-- Remove dead code and polyfills you don't need; target modern browsers.
-- Compress (brotli), long-term caching with hashed filenames, CDN.
+> [!check] Hero to LCP, delayed interaction to INP, unexpected movement to CLS.
 
-### How do you optimise images? {basic}
-- Modern formats: **WebP / AVIF**.
-- Responsive sizes with `srcset` and `sizes`; don't send a 3000px image to a phone.
-- `loading="lazy"` for below-the-fold images; **preload / `fetchpriority="high"`** for the LCP image.
-- Always set `width` and `height` to avoid layout shift.
-- Serve through an image CDN that resizes on the fly.
+### The checkout bundle includes a report editor used only by staff. How would you remove its startup cost? {mid, hot, id=zm4i4v}
+Inspect bundle composition and split the editor at its route or feature boundary with a dynamic import. Verify the initial checkout network trace and guard against moving a long waterfall onto the editor's first interaction.
 
-### How do you render 10,000 rows smoothly? {mid, hot}
-Render only what's visible: **virtualization / windowing** (`react-window`, TanStack Virtual). The DOM keeps ~30 rows and swaps content while scrolling.
+#### Practice task
+Which two network traces would verify both the saving and the trade-off?
 
-Also: paginate or infinite-scroll from the server, memoize row components, avoid heavy work in render, and debounce filters.
+> [!check] A cold checkout load should omit the editor chunk. Opening the editor should fetch it with acceptable delay.
 
-### Browser rendering: what are reflow and repaint? {senior}
-- **Reflow (layout)**: the browser recalculates sizes and positions. Expensive; triggered by changing width/height/fonts or reading layout (`offsetHeight`) after writing styles.
-- **Repaint**: redraw pixels without layout changes (color, shadow).
-- **Composite-only** changes (`transform`, `opacity`) are cheapest and can run on the GPU.
+### A tiny thumbnail downloads the original 4,000-pixel photo. What should the browser receive? {basic, id=72ppuq}
+Offer responsive image candidates and accurate sizes for the layout. Choose sensible formats and reserve dimensions to avoid shifts. Prioritize an above-the-fold hero and lazy-load genuinely offscreen images.
 
-Avoid **layout thrashing** (reading and writing layout in a loop); batch reads and writes; animate `transform` and `opacity` only.
+#### Practice task
+A slot is 300 CSS pixels wide on a device with pixel ratio two. Which nearby source width would you offer?
+
+> [!check] About 600 physical pixels, alongside other candidates for different displays.
+
+### A table with 10,000 rows scrolls poorly even after the query is fast. What does virtualization save? {mid, hot, id=d3w3yh}
+Render only the visible rows plus a small overscan. Keep selection and edits keyed by row ID outside recycled row components. Account for keyboard focus and accessible navigation when rows unmount.
+
+#### Practice task
+A 600-pixel viewport shows 30-pixel rows. Add five overscan rows above and below. Roughly how many rows mount?
+
+> [!check] Around 30 rows in the middle of the list, including 20 visible rows. The full dataset can remain loaded separately.
+
+### A grid reads widths after each style change. Why does the browser perform repeated layout? {senior, id=e90ekh}
+Reading geometry after a layout-affecting write can force the browser to calculate layout immediately. Collect measurements together, compute changes and batch writes. Verify the reduction in forced layouts in a performance trace.
+
+#### Practice task
+Reorder read A, write A, read B, write B when both reads need the original sizes.
+
+> [!check] Read A and B first, then write A and B. Both measurements see the intended original layout.
 
 ## Load Testing
 
-### How do you load test an application? {senior}
-- Tools: **k6**, JMeter, Artillery, Locust.
-- Define realistic scenarios (browse → add to cart → pay) and target numbers (requests/second, concurrent users).
-- Ramp up gradually and watch latency percentiles, error rate, CPU, DB connections, queue length.
-- Find the **first bottleneck**, fix, repeat. Test in a production-like environment.
+### Your load test reports great latency while production queues grow. What workload might the test be missing? {senior, id=1s1584}
+A fixed set of clients waiting for replies sends fewer requests as the service slows. To model independent arrivals, drive the intended arrival rate and record offered load, completions, errors and queue growth. Use realistic data skew.
 
-```js
-import http from 'k6/http';
-export const options = { stages: [{ duration: '2m', target: 500 }, { duration: '5m', target: 500 }] };
-export default function () { http.get('https://staging.example.com/api/products'); }
-```
+#### Practice task
+Send 500 requests per second while completing 450 per second for one minute with no rejections. Estimate the backlog increase.
 
-### Latency vs throughput; why use percentiles? {mid}
-- **Latency**: time for one request. **Throughput**: requests handled per second.
-- Averages hide pain: if p50 is 100ms but **p99 is 4s**, 1 in 100 users waits 4 seconds, and heavy users hit it often.
-- Set goals on **p95/p99**.
+> [!check] About 3,000 outstanding requests. Reporting latency only for completed work hides the accumulating queue.
+
+### Average latency stays at 100 ms while some buyers wait seconds. Which measurement would you take to the interview? {mid, id=132zu7}
+Report a latency distribution tied to a route, window and load. Compare p50 with p95 or p99 alongside completed throughput and failures. Keep enough samples for tail measurements to be meaningful.
+
+#### Practice task
+In 1,000 requests, 980 take 50 ms and 20 take two seconds. Estimate the median and nearest-rank p99.
+
+> [!check] Median is 50 ms. The 990th sorted observation is two seconds, so p99 exposes the slow group.

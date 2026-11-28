@@ -3,210 +3,144 @@ id: typescript
 title: TypeScript
 short: TypeScript
 color: #3178c6
-blurb: Types vs interfaces, generics, narrowing, utility types, unknown vs any, typing React and APIs, and the tsconfig settings that matter.
+blurb: Model valid checkout states, validate incoming JSON and catch broken contracts before release.
 ---
 
 ## Cheatsheet
-- TypeScript is **compile-time only**; types are erased, so validate API data at runtime (zod).
-- `interface` can be **merged and extended**; `type` can describe **unions, tuples, mapped and conditional** types.
-- ==`unknown` is the safe `any`==: you must narrow it before use.
-- `never` = a value that can't exist; use it for **exhaustive checks** in `switch`.
-- Narrowing: `typeof`, `instanceof`, `in`, equality, **discriminated unions**, custom type guards `x is T`.
-- Utility types: `Partial`, `Required`, `Readonly`, `Pick`, `Omit`, `Record`, `ReturnType`, `Parameters`, `Awaited`, `NonNullable`.
-- Generics = type parameters; constrain with `extends`.
-- Turn on `"strict": true`; it enables `strictNullChecks`, `noImplicitAny` and more.
-- `satisfies` checks a value against a type **without widening** its inferred type.
+- Validate JSON once at the boundary before relying on its TypeScript type.
+- Give each workflow state its own required fields.
+- Let a selected key determine the return type with indexed access.
 
 ## Basics
 
-### Why TypeScript? What are its benefits? {basic, hot}
-TypeScript is **JavaScript with static types**, compiled to plain JS.
-- Catches bugs **at compile time** (typos, wrong argument types, null access).
-- Better **autocomplete and refactoring** in editors.
-- Types act as **documentation** and contracts between frontend and backend.
-- Safer large-scale refactors in big teams.
+### A TypeScript checkout compiles, but a price from JSON is a string. Where should the check happen? {basic, hot, id=igc2qm}
+Type annotations disappear at runtime. Validate the response at the network boundary, then pass the parsed model to pricing code. That gives the rest of the application a trustworthy numeric amount.
 
-> [!warn] Types disappear at runtime. Data from an API, form or `JSON.parse` is not checked automatically; validate it with zod, valibot or similar.
+#### Practice task
+Your contract requires an integer in cents. Classify 1200, "1200" and 12.5 without coercion.
 
-### `type` vs `interface` {basic, hot}
-| | `interface` | `type` |
-|---|---|---|
-| Objects | Yes | Yes |
-| Unions / tuples / primitives | No | Yes |
-| Extend | `extends` | Intersection `&` |
-| Declaration merging | **Yes** (same name merges) | No (duplicate error) |
-| Mapped / conditional types | No | Yes |
+> [!check] Accept only 1200. Reject the string for its type and the fraction for violating the minor-unit contract.
 
-==Common rule: `interface` for object shapes and public APIs (extendable), `type` for unions, function types and complex compositions.== Teams mainly just stay consistent.
+### A plugin must extend a registry, while a job result has three exclusive states. Which type fits each? {basic, hot, id=hrkty9}
+An exported interface can support declaration merging for an extensible registry. Use a discriminated union type alias for the finite result alternatives. Choose based on how consumers are allowed to extend the contract.
 
-### `any` vs `unknown` vs `never` vs `void` {mid, hot}
-- `any`: turns type checking **off**. Avoid it.
-- `unknown`: "could be anything", but you must **narrow** it before using it. Use for `catch (e)` and external input.
-- `never`: no value can have this type: functions that always throw, impossible branches.
-- `void`: function returns nothing useful.
+#### Practice task
+Add an image plugin and a failed result carrying an error code. Which change belongs in which declaration?
 
-```ts
-function handle(e: unknown) {
-  if (e instanceof Error) console.log(e.message); // OK after narrowing
-}
-```
+> [!check] The plugin augments the registry interface. A failure is a tagged member of the result union.
 
-### What is type inference? {basic}
-TS works out types when you don't write them: `let n = 5` is `number`; a function's return type is inferred from its `return`. Annotate **function parameters and public APIs**; let inference do local variables.
+### A queue handler receives JSON from another team. What should its type be before validation? {mid, hot, id=18lj0y}
+Start with `unknown` so the handler must check the shape before field access. Narrow it to a supported message. Use `never` for unreachable cases after handling every validated variant.
+
+#### Practice task
+Feed null, an empty object and a valid cancellation message to your guard. Which can reach the cancellation handler?
+
+> [!check] Only the validated cancellation message. The others follow a defined invalid-message path.
+
+### A config object's mode widens to string. How can you keep "batch" as a literal? {basic, id=j5w9xh}
+A mutable object property can widen even when the variable is const. Use a contextual type or `as const` when the configuration is intentionally fixed. Keep runtime validation for values loaded from outside the program.
+
+#### Practice task
+Compare the inferred mode of an ordinary object literal with the same literal followed by `as const`.
+
+> [!check] The ordinary mutable property generally widens to string. The const assertion preserves the readonly literal type.
 
 ## Advanced Types
 
-### What are generics? Give a real example. {mid, hot}
-Generics let a function, class or type work with **many types while keeping type safety**: a "type parameter".
+### How would you type a page helper so an order page still knows its rows are orders? {mid, hot, id=65gbmy}
+Parameterize the row type, for example `type Page<T> = { rows: T[], next: string | null }`. A typed mapping helper can transform rows while retaining pagination metadata.
 
-```ts
-async function fetchJson<T>(url: string): Promise<T> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json() as Promise<T>;
-}
-const users = await fetchJson<User[]>('/api/users'); // users: User[]
+#### Practice task
+Map a Page of orders to a page of order IDs. What should the output type and cursor be?
 
-// Constraint
-function getProp<T, K extends keyof T>(obj: T, key: K): T[K] { return obj[key]; }
+> [!check] With string IDs, the result is Page<string> and retains the original next cursor.
 
-// Generic API response
-interface ApiResponse<T> { data: T; meta?: { page: number; total: number } }
-```
+### An event can carry either a tracking number or a cancellation reason. How do you access each safely? {mid, hot, id=1uz4mc}
+Give the variants a literal kind and branch on that kind. TypeScript narrows the fields in each branch. At an untrusted boundary, validate both the tag and the corresponding payload before making that claim.
 
-### What is type narrowing and what are type guards? {mid, hot}
-**Narrowing** = TS refines a broad type to a specific one inside a branch.
+#### Practice task
+An incoming object says shipped but lacks tracking. Should your runtime guard accept it?
 
-- `typeof x === 'string'`
-- `x instanceof Date`
-- `'email' in user`
-- Equality / truthiness checks
-- **Custom type guard** with `is`:
+> [!check] Reject it. A recognized tag alone does not establish the required fields.
 
-```ts
-function isAdmin(u: User | Admin): u is Admin {
-  return (u as Admin).permissions !== undefined;
-}
-```
+### How would you make a "paid" response without a receipt impossible to construct? {senior, hot, id=dnhrmx}
+Use a discriminated union. A paid variant requires a receipt, a pending variant carries an attempt ID, and a failed variant carries a reason. One object with several optional fields allows invalid combinations.
 
-### What are discriminated unions? Why are they useful? {senior, hot}
-A union where every member has a common **literal field** (the discriminant). TS narrows by checking it, and `never` gives **exhaustive checking**.
+#### Practice task
+Add a refunded variant to an exhaustive switch with a never check. What feedback should the compiler give?
 
-```ts
-type PaymentState =
-  | { status: 'idle' }
-  | { status: 'processing'; orderId: string }
-  | { status: 'success'; paymentId: string }
-  | { status: 'failed'; error: string };
+> [!check] Every unhandled exhaustive switch should fail type checking until the refunded case has defined behavior.
 
-function render(s: PaymentState) {
-  switch (s.status) {
-    case 'idle': return 'Pay now';
-    case 'processing': return `Processing ${s.orderId}`;
-    case 'success': return `Paid: ${s.paymentId}`;
-    case 'failed': return s.error;
-    default: { const _exhaustive: never = s; return _exhaustive; } // compile error if a case is missing
-  }
-}
-```
+### A profile PATCH accepts two fields. Why is `Partial<User>` too permissive? {mid, hot, id=1yf291}
+Partial makes every property optional, including server-owned fields. Select the editable keys first with `Pick` and then apply `Partial`. Independently allowlist the incoming payload at runtime.
 
-==This makes impossible states impossible==, e.g. you can't have `paymentId` while still `processing`.
+#### Practice task
+From id, name, avatar and role, write the update type for name and avatar only.
 
-### Explain the common utility types. {mid, hot}
-| Utility | Does |
-|---|---|
-| `Partial<T>` | All props optional (PATCH bodies) |
-| `Required<T>` | All props required |
-| `Readonly<T>` | All props readonly |
-| `Pick<T, 'a' \| 'b'>` | Keep some props |
-| `Omit<T, 'password'>` | Remove some props |
-| `Record<K, V>` | Object with keys K and values V |
-| `ReturnType<typeof fn>` | Return type of a function |
-| `Parameters<typeof fn>` | Tuple of parameter types |
-| `Awaited<T>` | Unwrap a Promise type |
-| `NonNullable<T>` | Remove `null` / `undefined` |
-| `Exclude` / `Extract` | Filter union members |
+> [!check] Use `Partial<Pick<User, 'name' | 'avatar'>>` and reject or discard unrecognized input fields on the server.
 
-```ts
-type PublicUser = Omit<User, 'password' | 'otpSecret'>;
-type UpdateUserDto = Partial<Pick<User, 'name' | 'phone'>>;
-```
+### A form needs an optional validation error for each field. How would you keep the keys synchronized? {senior, id=1cpgzx}
+A mapped type can derive the error map from the form shape, such as `type Errors<T> = { [K in keyof T]?: string }`. Add a conditional type only when the value type genuinely changes the result.
 
-### What are mapped and conditional types? {senior}
-**Mapped types** build a new type by looping over keys; **conditional types** choose a type with `T extends U ? X : Y`.
+#### Practice task
+Add postalCode to the form and remove nickname. Which error properties should type checking now allow?
 
-```ts
-type Nullable<T> = { [K in keyof T]: T[K] | null };
-type ApiResult<T> = T extends Error ? { ok: false; error: T } : { ok: true; data: T };
-type ElementOf<T> = T extends (infer U)[] ? U : never;   // infer pulls out a type
-```
+> [!check] postalCode becomes valid, nickname becomes unknown and every remaining error is still optional.
 
-### `keyof`, `typeof` and indexed access types {mid}
-- `keyof User` → union of keys `'id' | 'name' | ...`
-- `typeof config` → the type of a value
-- `User['address']` → type of one property
+### How do you write a table accessor that returns the precise type of the chosen column? {mid, id=x8wgu9}
+Constrain the key to `K extends keyof T` and return `T[K]`. The key determines the value type even when several columns have different types.
 
-```ts
-const ROLES = ['admin', 'editor', 'viewer'] as const;
-type Role = typeof ROLES[number]; // 'admin' | 'editor' | 'viewer'
-```
+#### Practice task
+For a row with string sku and numeric stock, predict the type for each literal key and try an unknown key.
 
-### What does `satisfies` do? {senior}
-Checks that a value matches a type **but keeps the narrower inferred type**, unlike an annotation which widens it.
+> [!check] sku returns string, stock returns number and a literal key outside the row shape is rejected.
 
-```ts
-const routes = { home: '/', profile: '/me' } satisfies Record<string, string>;
-routes.home; // still known as a key; typos like routes.hom are errors
-```
+### A route map needs exhaustive keys and precise literal values. What does `satisfies` buy you? {senior, id=z7882p}
+Check the object against a route-map contract with `satisfies`. Pair it with `as const` when you also need literal paths. This checks the declared shape while preserving the useful inferred type of the expression.
+
+#### Practice task
+Require home and cart routes, then misspell cart as carts in the literal. What should happen?
+
+> [!check] The map fails the contract at compile time. A valid const map retains the literal path for home.
 
 ## In Practice
 
-### How do you type React components and hooks? {mid, hot}
-```tsx
-type ButtonProps = {
-  variant?: 'primary' | 'ghost';
-  onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
-} & React.ComponentPropsWithoutRef<'button'>;
+### A React prop lets a caller supply both a link URL and a submit handler. How would you rule that out? {mid, hot, id=14guss}
+Model link and submit modes as separate tagged prop types. Require href in link mode and an action in submit mode. Mark forbidden properties optional never when mixed objects must also be rejected.
 
-export function Button({ variant = 'primary', ...rest }: ButtonProps) {
-  return <button className={variant} {...rest} />;
-}
+#### Practice task
+Write one valid example per mode and one mixed object. Which call should fail type checking?
 
-const [user, setUser] = useState<User | null>(null);
-const inputRef = useRef<HTMLInputElement>(null);
+> [!check] The mixed object fails. Each valid example supplies the required property for its tag.
 
-function List<T>({ items, render }: { items: T[]; render: (item: T) => React.ReactNode }) {
-  return <ul>{items.map(render)}</ul>;
-}
-```
+### A backend renames a response field and the frontend still builds. How would you catch that before release? {senior, id=1egzr8}
+Publish a versioned API schema, generate client types from it and run consumer builds against the proposed schema. Add contract tests against actual server responses because a server can drift from its schema.
 
-### How do you keep frontend and backend types in sync? {senior}
-- **Shared package** in a monorepo (`packages/types`).
-- Generate types from an **OpenAPI/Swagger** spec (`openapi-typescript`).
-- **zod schemas** as the single source: `type User = z.infer<typeof UserSchema>`, and validate at runtime too.
-- End-to-end typed APIs: **tRPC**, GraphQL codegen.
+#### Practice task
+Rename totalCents to amountCents. Which check catches outdated client code and which catches an inaccurate schema?
 
-### Important `tsconfig` options {mid}
-- `strict: true` (always), `noUncheckedIndexedAccess` (array access may be undefined).
-- `target` / `module` / `moduleResolution` (`bundler` or `nodenext`).
-- `paths` + `baseUrl` for import aliases (`@/components`).
-- `esModuleInterop`, `skipLibCheck`, `isolatedModules` (needed by Vite/SWC/esbuild).
+> [!check] Type checking catches old client property access after regeneration. A response contract test catches the server sending data inconsistent with the published schema.
 
-### What are declaration files (`.d.ts`)? {mid}
-Files that contain **only types** for JavaScript code, so TS knows the shape of a JS library. Install from DefinitelyTyped (`npm i -D @types/express`) or write your own; extend global types with **declaration merging**:
+### A lookup by order ID compiles and then crashes when the key is absent. Which compiler check helps? {mid, id=1f5d78}
+For a string-indexed dictionary, `noUncheckedIndexedAccess` includes undefined in indexed reads. With strict null checking, the caller must handle the missing row before accessing its fields.
 
-```ts
-// types/express.d.ts
-declare global {
-  namespace Express { interface Request { user?: { id: string; role: Role } } }
-}
-export {};
-```
+#### Practice task
+Compare an empty dictionary lookup with an explicit required property read. Which one needs a missing-value path?
 
-### Enums vs union of string literals {mid}
-TS `enum` generates runtime JS code and has some quirks (numeric enums accept any number). Many teams prefer **string literal unions** or `as const` objects, which are erased at compile time and work with narrowing.
+> [!check] A lookup through the index signature can miss. An explicitly required property on a validated object retains its declared type.
 
-```ts
-const Status = { Pending: 'pending', Paid: 'paid' } as const;
-type Status = typeof Status[keyof typeof Status]; // 'pending' | 'paid'
-```
+### An untyped library gains a declaration file. What does that file actually guarantee? {mid, id=b15yqp}
+A declaration describes the contract the compiler assumes. It has no runtime effect. Write the smallest accurate surface and exercise the real library in an integration test for important return shapes.
+
+#### Practice task
+A declaration promises a Date, but the library returns an ISO string. Which test exposes the mismatch?
+
+> [!check] Call the real library and verify the returned value or use a Date method. A compile-only test trusts the declaration.
+
+### A partner adds a new status string. How should a typed client handle it? {mid, id=1exx5o}
+A literal union is convenient for known wire values, but a remote service can send more. Parse the raw string into a known status or an explicit unknown state and retain the original value for diagnostics.
+
+#### Practice task
+The client knows pending and paid. Predict its behavior on refunded before the client is upgraded.
+
+> [!check] It takes the unknown-status path and avoids granting or removing entitlements based on an unrecognized value.

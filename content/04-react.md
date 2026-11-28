@@ -3,218 +3,196 @@ id: react
 title: React
 short: React
 color: #0ea5c6
-blurb: Rendering and reconciliation, hooks in depth, state management, performance, data fetching, Next.js basics and the machine-coding questions you will meet.
+blurb: Keep drafts attached to the right row, handle late responses and find what slows an interaction.
 ---
 
 ## Cheatsheet
-- React re-renders a component when **its state changes, its parent re-renders, or a context it uses changes**. Props changing alone is not the trigger; the parent re-rendering is.
-- **Reconciliation**: React diffs the new element tree with the old one and updates only what changed. **Keys** identify list items.
-- Never use **array index as key** for lists that can reorder, insert or delete.
-- `useEffect` runs **after paint**; `useLayoutEffect` runs **before paint** (measure DOM).
-- `useMemo` caches a **value**, `useCallback` caches a **function**, `React.memo` skips re-rendering a **component** when props are equal.
-- State updates are **batched** and **async**; use the updater form `setCount(c => c + 1)` when the next value depends on the previous one.
-- Server state (API data) → **React Query / SWR**. Client/UI state → useState, Context, Zustand, Redux Toolkit.
-- Effects need **cleanup** for subscriptions, timers, and aborting fetches (`AbortController`).
-- Performance: code splitting (`lazy` + `Suspense`), list virtualization, memoization, avoid huge contexts.
+- A stable key keeps a draft attached to the same item as rows move.
+- Pair each subscription with cleanup for that exact subscription.
+- Keep typing immediate even when updating the results is expensive.
 
 ## Fundamentals
 
-### What is the Virtual DOM and how does reconciliation work? {basic, hot}
-The **Virtual DOM** is a lightweight JS object tree describing the UI. On every render React builds a new tree, **diffs** it against the previous one (reconciliation), and applies the **minimum set of real DOM changes**.
+### Switching recipients leaves the previous person's draft in a chat box. How do you reset it? {basic, hot, id=cexogu}
+React associates local state with a component's position, type and key. Give the composer a recipient key to start a fresh draft on change. If the product should restore old drafts, store them by recipient. [React guide to preserving and resetting state](https://react.dev/learn/preserving-and-resetting-state)
 
-Diffing rules (O(n) heuristics):
-- Different element **type** (`div` → `span`, `A` → `B`) → destroy and rebuild that subtree (state is lost).
-- Same type → keep the DOM node, update changed attributes, recurse into children.
-- Lists use **keys** to match items between renders.
+#### Practice task
+Type a draft for Ana, switch to Bo, then return to Ana. Predict the result under each design.
 
-**React Fiber** (React 16+) splits rendering into units of work so React can pause, prioritise and resume it, which powers concurrent features like `useTransition`.
+> [!check] Changing the key discards the unmounted draft. A recipient-indexed draft store can restore Ana's text.
 
-### Why do keys matter? Why not use the index? {basic, hot}
-Keys tell React **which item is which** between renders. With the index as key, inserting at the top shifts every key, so React **reuses the wrong component instances**. Symptoms: input values or checkbox state jump to the wrong row, animations break, extra re-renders.
+### After sorting a cart, an edited quantity moves to another item. Which key would you inspect? {basic, hot, id=1dv91g}
+A row keyed by array index keeps its local state at that position when items move. Use a stable cart-line ID so the quantity input follows the line, including when two lines share a product.
 
-==Use a stable, unique ID from the data== (`item.id`). Index is only acceptable for static lists that never reorder.
+#### Practice task
+Edit line B in [A, B], then insert C at the start. Which item inherits B's input with index keys?
 
-### When does a React component re-render? {mid, hot}
-1. Its **state** changes (`setState` with a new value).
-2. Its **parent re-renders** (by default all children re-render, even with the same props).
-3. A **context** it consumes changes.
-4. A custom hook it uses triggers a state change.
+> [!check] Index 1 now belongs to A. A line-ID key keeps B's input with B.
 
-> [!key] "Props changed" is not the real reason; a child re-renders because its parent rendered. `React.memo` is what makes props comparison matter.
+### A parent re-renders but the DOM looks identical. Where was the time spent? {mid, hot, id=sp3hoo}
+Rendering computes the next UI, and committing applies changes to the DOM. Parent updates can rerun children even if the resulting markup stays the same. Profile the slow interaction before adding memoization.
 
-### Controlled vs uncontrolled components {basic}
-- **Controlled**: React state is the source of truth (`value` + `onChange`). Easy validation and conditional UI.
-- **Uncontrolled**: the DOM keeps the value; read it with a `ref`. Less re-rendering; used by React Hook Form for performance.
+#### Practice task
+A list formats 5,000 prices on every keystroke. Which measurement would show wasted work even with few DOM changes?
 
-### Props vs state; what is "lifting state up"? {basic}
-- **Props**: read-only inputs passed from parent.
-- **State**: data owned and changed by the component.
+> [!check] A render profile showing repeated formatting or expensive row renders during unrelated input updates.
 
-When two siblings need the same data, **lift the state up** to their closest common parent and pass it down as props. If the drilling goes too deep, use context or a store.
+### A form must disable Submit as the user types. Who should own its email value? {basic, id=sqrxyb}
+Use a controlled input when other UI depends immediately on the value. Store the email once and derive button eligibility from it. For a simple submit-only form, reading FormData on submit can be sufficient.
+
+#### Practice task
+Paste a valid address, then clear it. List the field and button states after each event.
+
+> [!check] The stored value matches the field. Submit follows the validation rule after both changes.
+
+### The cart badge says three items while the cart lists two. Where should that count live? {basic, id=wqlxc4}
+Keep one authoritative cart state and derive the badge from it. Decide whether the badge means distinct lines or total quantity. Share that definition across the list and header.
+
+#### Practice task
+A cart has two units of tea and one mug. Remove one tea and compute both possible counts.
+
+> [!check] Two distinct lines remain. Total quantity falls from three to two.
 
 ## Hooks
 
-### Explain `useEffect` and its dependency array. {mid, hot}
-`useEffect` runs **side effects after render** (data fetching, subscriptions, timers, DOM APIs).
+### Changing chat rooms leaves messages from the old room appearing. What belongs in the effect cleanup? {mid, hot, id=1ijgvs}
+An effect synchronizes the selected room with an external subscription. Include the room ID as a dependency and unsubscribe that exact subscription during cleanup. Handle already-in-flight callbacks if the transport can deliver them late.
 
-| Deps | Runs |
-|---|---|
-| none | after **every** render |
-| `[]` | once after mount (twice in dev StrictMode) |
-| `[a, b]` | after mount and whenever `a` or `b` changes |
+#### Practice task
+Trace setup and cleanup for room A, room B, then unmount.
 
-The function you return is the **cleanup**, run before the next effect and on unmount.
+> [!check] Subscribe A, unsubscribe A, subscribe B, unsubscribe B. No live subscription remains.
 
-```jsx
-useEffect(() => {
-  const controller = new AbortController();
-  fetch(`/api/users/${id}`, { signal: controller.signal })
-    .then(r => r.json()).then(setUser)
-    .catch(e => { if (e.name !== 'AbortError') setError(e); });
-  return () => controller.abort(); // prevents race conditions & updates after unmount
-}, [id]);
-```
+### A memoized table still renders on every keystroke. Which prop would you inspect first? {mid, hot, id=axo2nr}
+Compare the props by identity. A freshly allocated filters object or callback can invalidate `React.memo` on each parent render. Stabilize the measured expensive path if the saved work justifies the bookkeeping.
 
-> [!tip] Mention why StrictMode runs effects twice in development: to expose missing cleanups.
+#### Practice task
+The rows reference stays stable but the parent passes a new options object each time. Predict what the memo comparison sees.
 
-### `useMemo` vs `useCallback` vs `React.memo` {mid, hot}
-- `useMemo(() => compute(a), [a])`: caches a **computed value**.
-- `useCallback(fn, [deps])`: caches a **function reference** (same as `useMemo(() => fn, deps)`).
-- `React.memo(Component)`: skips re-render if props are shallowly equal.
+> [!check] The options prop differs by reference on every render even when its fields match.
 
-They work **together**: passing an inline function to a `React.memo` child breaks the memo because the function is new each render, so wrap it in `useCallback`.
+### A timer handle must survive renders without redrawing the screen. Where should it go? {basic, id=1juqdb}
+Store the handle in a ref. Changing `ref.current` retains the handle without triggering a render. Keep the displayed countdown in state and clear the timer when the component unmounts.
 
-> [!warn] Don't memoize everything. Memoization has a cost; use it for expensive calculations, large lists, or props to memoized children. Measure with the React Profiler first. (The React Compiler can add memoization automatically.)
+#### Practice task
+Start, stop and restart the timer. What should the ref point to after each step?
 
-### `useRef`: what is it used for? {basic}
-A mutable box (`ref.current`) that **persists across renders without causing a re-render**.
-- Access DOM nodes (focus an input, measure size).
-- Store values like timer IDs, previous values, latest callback, "is mounted" flags.
+> [!check] The active handle, then an empty value after cleanup, then the newly created handle.
 
-### `useState` vs `useReducer` {mid}
-Use `useReducer` when state is **complex** (many related fields), the next state depends on the previous, or you want state transitions in one testable function (cart, multi-step form).
+### A checkout screen says both "submitting" and "failed". How would you model its state? {mid, id=qkjeer}
+Use one status with explicit transitions. A reducer can map submit, success, failure and retry events to allowed states. Associate responses with the active attempt if old requests can finish later.
 
-```jsx
-function cartReducer(state, action) {
-  switch (action.type) {
-    case 'add': return { ...state, items: [...state.items, action.item] };
-    case 'remove': return { ...state, items: state.items.filter(i => i.id !== action.id) };
-    default: return state;
-  }
-}
-const [cart, dispatch] = useReducer(cartReducer, { items: [] });
-```
+#### Practice task
+Sketch idle → submitting → failed → retry. What status follows retry, and which response may complete it?
 
-### What are custom hooks? Write one. {mid, hot}
-A function starting with `use` that **reuses stateful logic** between components. Each component using it gets its own state.
+> [!check] Retry starts a new submitting attempt. Only its matching response should determine the outcome.
 
-```jsx
-function useDebounce(value, delay = 400) {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const t = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(t);
-  }, [value, delay]);
-  return debounced;
-}
-// usage: search box that calls the API only after the user stops typing
-const q = useDebounce(search);
-useEffect(() => { if (q) fetchResults(q); }, [q]);
-```
+### Two widgets need window width. What should a reusable hook clean up? {mid, hot, id=z089yi}
+A custom hook can subscribe to resize, update the width and remove the same listener on cleanup. Each use owns its own hook state. If many components need one shared subscription, use a shared external store.
 
-### Rules of hooks; why do they exist? {basic}
-1. Call hooks **only at the top level**, never in loops, conditions or nested functions.
-2. Call them only from **React function components or custom hooks**.
+#### Practice task
+Mount two users of the simple hook and unmount one. How many resize listeners should remain?
 
-React stores hook state in a **list ordered by call position**. If the order changes between renders, state gets attached to the wrong hook.
+> [!check] One listener remains for the mounted widget. Unmounting both should leave zero.
 
-### What is a stale closure? {senior}
-A function captures variables from the render it was created in. If it runs later (interval, event listener, effect with missing deps), it sees **old values**.
+### A component crashes only after login with a hooks-order error. Where do you look? {basic, id=1gf5ni}
+An early return or branch may skip a state or effect hook on one render. Keep those hooks at the top level, guard the effect's work inside it, or mount a separate authenticated component.
 
-```jsx
-useEffect(() => {
-  const id = setInterval(() => setCount(count + 1), 1000); // always uses count from first render
-  return () => clearInterval(id);
-}, []);
-// Fix: setCount(c => c + 1)  or include count in deps  or keep latest value in a ref
-```
+#### Practice task
+Sketch a loading screen that later subscribes to messages without changing one component's hook order.
+
+> [!check] Render a child when the account loads. The child's subscription hook runs consistently for its whole mounted lifetime.
+
+### A counter's interval keeps showing 1. Which value did the callback capture? {senior, id=19vpzf}
+The interval may close over the initial count. If the next count depends only on the previous one, use the functional setter `setCount(c => c + 1)` and clean up the interval on unmount.
+
+#### Practice task
+Start from zero and compare three calls using the captured zero with three functional increments.
+
+> [!check] Reusing zero sets 1 repeatedly. Functional increments produce 1, 2 and 3.
 
 ## State Management
 
-### Context API vs Redux vs Zustand vs React Query {mid, hot}
-| Tool | Best for |
-|---|---|
-| **Context** | Rarely-changing global values: theme, auth user, locale. Every consumer re-renders when the value changes. |
-| **Redux Toolkit** | Large apps, complex shared client state, devtools, strict patterns. |
-| **Zustand** | Simple global store with selectors; minimal boilerplate. |
-| **React Query / SWR** | **Server state**: caching, refetching, deduping, retries, pagination. |
+### Two agents edit one ticket. How do you keep an optimistic save from erasing a colleague's work? {senior}
+Send the version the editor originally loaded with the update. The server applies the change only if that version still matches. On conflict, keep the user's draft, fetch the current ticket and let the agent reconcile the edits.
 
-> [!say] "I separate server state from client state. API data goes in React Query; UI state like modals and filters stays local or in a small Zustand store. Context is for things that rarely change."
+#### Practice task
+Ana and Bo both open ticket version 7. Ana saves first, producing version 8. Bo's optimistic UI already says “Saved.” Sketch the server check and the state Bo should see.
 
-### Why can Context cause performance problems? {senior}
-When the provider's `value` changes, **every consumer re-renders**. If you pass a new object each render (`value={{ user, setUser }}`), all consumers re-render on every parent render.
+> [!check] Update only where the stored version is 7. Bo's write affects zero rows. Keep version 8 intact, show Bo's unsaved draft alongside the latest ticket and offer a new save after review.
 
-Fixes: memoize the value with `useMemo`, **split contexts** (state vs dispatch, or by domain), keep fast-changing values out of context, or use a store with selectors (Zustand, Redux).
+### A dashboard stores remote orders, a theme and an unsaved filter draft. Should all three share a store? {mid, hot, id=ngjfat}
+Remote orders need caching, invalidation and refetching. Theme can live in context. Keep the filter draft local unless other screens need it. Choose ownership from lifetime and synchronization needs.
+
+#### Practice task
+Leave the page, return, then change the theme. Which values should refresh, persist or reset under your design?
+
+> [!check] A typical contract keeps theme, refreshes stale orders and resets a page-local unsaved draft. Make the chosen behavior explicit.
+
+### Typing into a search box re-renders every theme consumer. How can context cause that? {senior, id=1eyad6}
+Consumers update when the provider value changes. Bundling rapidly changing search text with theme creates updates for both. Split the contexts by responsibility or keep the input state local.
+
+#### Practice task
+Profile one keystroke before and after splitting the provider. Which consumer should drop out?
+
+> [!check] A component that only consumes theme should stop receiving search-driven context updates, assuming its other props and parent path are stable.
 
 ## Performance
 
-### How do you optimise a slow React app? {senior, hot}
-1. **Measure**: React DevTools Profiler, Lighthouse, Web Vitals (LCP, INP, CLS).
-2. **Reduce bundle**: code splitting with `React.lazy` + `Suspense`, route-based splitting, tree-shaking, remove heavy libraries (moment → date-fns/dayjs).
-3. **Avoid needless re-renders**: move state down, `React.memo`, `useMemo`/`useCallback`, split contexts.
-4. **Virtualize long lists** (`react-window`, TanStack Virtual) instead of rendering 10,000 rows.
-5. **Debounce/throttle** search inputs and scroll handlers.
-6. Images: lazy loading, proper sizes, modern formats (WebP/AVIF).
-7. `useTransition` / `useDeferredValue` to keep typing smooth during heavy updates.
-8. Server-side rendering / static generation for faster first paint (Next.js).
+### A 2,000-row React grid freezes while filtering. Which fix would you test first? {senior, hot, id=6o7qqq}
+Record one interaction and distinguish filter computation from mounting rows and layout. If mounting dominates, virtualize the list. If filtering dominates, improve the algorithm or move the computation off the interaction path.
 
-### What are `useTransition` and `useDeferredValue`? {senior}
-Concurrent React features to keep the UI responsive.
-- `useTransition`: mark a state update as **non-urgent**; urgent updates (typing) are not blocked. Gives an `isPending` flag.
-- `useDeferredValue`: get a **lagging copy** of a value, so expensive children render with the old value while the input stays snappy.
+#### Practice task
+The profiler shows 8 ms filtering and 180 ms mounting rows. Predict the larger gain.
 
-```jsx
-const [isPending, startTransition] = useTransition();
-const onChange = (e) => {
-  setQuery(e.target.value);                         // urgent
-  startTransition(() => setFiltered(filter(e.target.value))); // can wait
-};
-```
+> [!check] Rendering only the visible window targets the 180 ms cost. Caching the filter can save at most its measured 8 ms in this sample.
+
+### The search field lags behind typing while results update. Which update can be deferred? {senior, id=13vstg}
+Keep the controlled input update urgent. Use `useDeferredValue` for the term consumed by an expensive results subtree, or a transition for a separate results-state update. This can show older results while the new render finishes.
+
+#### Practice task
+Type two letters quickly. Which visible part must always reflect the latest keystroke?
+
+> [!check] The input should show both letters immediately. Results may briefly reflect the earlier term.
 
 ## Patterns & Ecosystem
 
-### What are error boundaries? {mid}
-Class components with `componentDidCatch` / `getDerivedStateFromError` that **catch render errors in their child tree** and show a fallback UI instead of a blank page.
+### One broken analytics widget blanks the whole dashboard. Where should you put an error boundary? {mid, id=19j6kh}
+Wrap independently recoverable regions in an error boundary and log the render failure with component context. Render a local fallback. Handle event-handler and ordinary asynchronous request failures in their own paths.
 
-They do **not** catch errors in event handlers, async code (`setTimeout`, promises) or SSR; handle those with try/catch. Libraries: `react-error-boundary`.
+#### Practice task
+Compare a chart throwing during render with a chart fetch returning HTTP 503. Which recovery path handles each?
 
-### HOC vs render props vs custom hooks {mid}
-All share logic between components. **Custom hooks** replaced most HOC and render-prop use because they don't add wrapper components and are easier to compose. HOCs still appear for cross-cutting concerns (`withAuth`, `connect` in old Redux).
+> [!check] The boundary handles the render exception. The fetch layer checks the response and sets a retryable error state.
 
-### CSR vs SSR vs SSG vs ISR (Next.js) {mid, hot}
-| | How | Good for |
-|---|---|---|
-| **CSR** | Browser downloads JS, renders | Dashboards behind login |
-| **SSR** | Server renders HTML per request | SEO + fresh data (product pages) |
-| **SSG** | HTML built at build time | Blogs, docs, marketing |
-| **ISR** | SSG + regenerate after N seconds | Large catalogues |
+### Three screens duplicate a subscription but render different UIs. Which React pattern would you choose? {mid, id=1vob7j}
+Extract subscription state and cleanup into a custom hook. Keep the view in each screen. A render prop fits when a wrapper must control placement and expose state to the caller's rendering function.
 
-**React Server Components** (Next.js App Router) render on the server and send no JS for those components; use `'use client'` only for interactive parts.
+#### Practice task
+Name the smallest return value a connection indicator needs from the shared hook.
 
-### How do you handle authentication in a React SPA? {mid, hot}
-- Store tokens in an **httpOnly, Secure cookie** (safe from XSS) rather than localStorage.
-- Keep the user in context/store; protect routes with a wrapper (`<RequireAuth>`) that redirects to login.
-- Axios/fetch interceptor: on **401**, call the refresh endpoint once, retry the original request, and queue other requests while refreshing.
-- Remember the frontend check is only UX. ==The API must authorize every request.==
+> [!check] A connection status can be sufficient. Leave layout, colors and labels in the consuming component.
 
-### Machine coding: what do interviewers usually ask? {mid, hot}
-Common 45–60 minute tasks:
-- Debounced **search with autocomplete** (cancel stale requests).
-- **Infinite scroll** / pagination with IntersectionObserver.
-- Todo app with filters and localStorage.
-- **Star rating**, accordion, tabs, modal, carousel.
-- Form with validation, OTP input.
-- Nested comments / file explorer (recursion).
-- Countdown timer / stopwatch (cleanup of intervals).
+### A public product page needs search visibility, but inventory changes every minute. What should be rendered when? {mid, hot, id=1hl4ir}
+Pre-render stable description and images for fast first paint. Give stock a separate freshness policy, and revalidate availability on the server at checkout. Choose per-request rendering when the initial HTML itself must reflect current data.
 
-> [!tip] Talk while coding: state shape first, then components, then edge cases (empty, loading, error, rapid clicks). Write a custom hook if logic repeats.
+#### Practice task
+The page was built at noon and the last unit sold at 12:01. Who can make the final availability decision?
+
+> [!check] Checkout must check authoritative inventory at reservation time even if the page initially displays an older count.
+
+### A React route hides the Admin tab. What still has to happen when it loads payroll data? {mid, hot, id=1r8mbq}
+The server must authenticate the request and authorize the payroll operation. The SPA can use route guards for navigation and handle expired sessions or denied access. Clear user-scoped cached data on account changes.
+
+#### Practice task
+Switch from an admin account to a regular one in the same browser. Check the screen and the API.
+
+> [!check] Cached payroll rows disappear and the server denies fresh payroll requests from the regular account.
+
+### Build an autocomplete where an older response arrives last. Which result should the user see? {mid, hot, id=45zc83}
+Keep input, active request and result states distinct. Debounce starts, cancel superseded work when possible and check the response's request identity before committing it. Cover keyboard selection and empty results.
+
+#### Practice task
+Type ca, then cat. Resolve cat first and ca last. State the final input and suggestion list.
+
+> [!check] The input remains cat and the suggestions belong to cat. The stale ca response cannot overwrite them.

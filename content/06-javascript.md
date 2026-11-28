@@ -3,192 +3,130 @@ id: javascript
 title: JavaScript Core
 short: JavaScript
 color: #c9970a
-blurb: The fundamentals asked in every frontend and Node round: closures, this, prototypes, hoisting, the event loop, promises and the classic output and polyfill questions.
+blurb: Predict what callbacks capture, trace promise timing and find the shared object behind a bug.
 ---
 
 ## Cheatsheet
-- `var` is function-scoped and hoisted as `undefined`; `let`/`const` are block-scoped and in the **temporal dead zone** until declared.
-- A **closure** is a function that remembers variables from the scope where it was created.
-- `this` depends on **how a function is called**; arrow functions take `this` from the surrounding scope.
-- Microtasks (**Promises**) run before macrotasks (**setTimeout**).
-- `==` coerces types, `===` doesn't. `null == undefined` is true; `NaN !== NaN`.
-- Objects and arrays are copied **by reference**; spread is a **shallow** copy; use `structuredClone` for deep copies.
-- Debounce = wait until calls stop; throttle = at most once per interval.
-- `call(this, a, b)`, `apply(this, [a, b])` run now; `bind(this)` returns a new function.
+- Each closure captures a binding. Decide which calls should share it.
+- A spread copy can still share nested objects with the original.
+- Use a nullish fallback when zero is a meaningful response.
 
 ## Scope & Closures
 
-### `var` vs `let` vs `const`; what is hoisting? {basic, hot}
-| | Scope | Hoisted | Re-assign | Re-declare |
-|---|---|---|---|---|
-| `var` | Function | Yes, as `undefined` | Yes | Yes |
-| `let` | Block | Yes, but in **TDZ** | Yes | No |
-| `const` | Block | Yes, but in **TDZ** | No | No |
+### A feature flag is read before its declaration. Why did changing var to let expose a bug? {basic, hot, id=bdzqnv}
+A var binding starts as undefined before its assignment. A let or const binding exists in its scope but cannot be read before initialization. Move initialization before the first read so behavior follows execution order.
 
-**Hoisting**: declarations are moved to the top of their scope during compilation. Function declarations are hoisted **with their body**; function expressions are not.
+#### Practice task
+Predict a read immediately before `var ready = true` and before `let ready = true` in separate functions.
 
-> [!warn] `const` stops re-assignment, not mutation: `const arr = []; arr.push(1)` works.
+> [!check] The var read yields undefined. The let read throws a ReferenceError.
 
-### What is a closure? Give a practical use. {basic, hot}
-A closure is a function **bundled with references to its outer variables**, even after the outer function has returned.
+### Two checkout widgets share a retry counter by accident. How could a closure isolate them? {basic, hot, id=fz4yuk}
+Put the counter inside a factory and return a function that updates it. Each factory call creates a distinct captured binding. Putting the counter at module scope shares it across both widgets.
 
-```js
-function createCounter() {
-  let count = 0;                 // private
-  return { inc: () => ++count, get: () => count };
-}
-const c = createCounter();
-c.inc(); c.get(); // 1
-```
+#### Practice task
+Create counters A and B starting at zero. Call A, A, B with an increment-before-return rule.
 
-Uses: data privacy, function factories, memoization, debounce/throttle, event handlers, React hooks.
+> [!check] The results should be 1, 2, 1. A shared counter would produce 1, 2, 3.
 
-### Classic: `var` in a loop with `setTimeout` {mid, hot}
-```js
-for (var i = 0; i < 3; i++) setTimeout(() => console.log(i)); // 3 3 3
-for (let i = 0; i < 3; i++) setTimeout(() => console.log(i)); // 0 1 2
-```
-`var` has one shared `i` for the whole function; by the time the callbacks run, `i` is 3. `let` creates a **new binding per iteration**, so each closure captures its own value.
+### Every delayed upload logs the last file index. Which loop binding did its callback capture? {mid, hot, id=1yr0fa}
+A var loop shares one binding across iterations. By the time the callbacks run, the loop has finished. A let loop gives each iteration its own binding, or you can pass the index explicitly.
+
+#### Practice task
+Schedule callbacks at indices 0, 1 and 2, then run them after the loop. Predict both versions.
+
+> [!check] With a usual ascending var loop all three read 3. The let version reads 0, 1 and 2.
 
 ## this, Prototypes & Classes
 
-### How does `this` work? {mid, hot}
-Decided by the **call site**:
-1. `new Fn()` → the new object.
-2. `fn.call(obj)` / `apply` / `bind` → `obj`.
-3. `obj.fn()` → `obj`.
-4. Plain `fn()` → `undefined` in strict mode (global object otherwise).
-5. **Arrow functions** have no own `this`; they use the enclosing scope's `this`.
+### A method works as `cart.total()` but fails as a bare callback. What changed? {mid, hot, id=1kto3a}
+A normal method's receiver comes from how it is called. Passing the function alone loses the cart receiver. Wrap the call in a closure or bind the method once where it is registered.
 
-```js
-const user = {
-  name: 'Asha',
-  regular() { return this.name; },
-  arrow: () => this?.name,
-};
-user.regular(); // 'Asha'
-user.arrow();   // undefined, `this` is from module scope
-```
+#### Practice task
+Register a callback to read cart.items, then replace it with `() => cart.total()`. Which receiver reaches total?
 
-### `call` vs `apply` vs `bind` {basic, hot}
-- `fn.call(ctx, a, b)`: call now, args one by one.
-- `fn.apply(ctx, [a, b])`: call now, args as an array.
-- `fn.bind(ctx, a)`: returns a **new function** with `this` fixed (and optional preset args).
+> [!check] The wrapper calls the method on cart, so total reads that cart's items.
 
-### Explain prototypal inheritance. {mid}
-Every object has a hidden link `[[Prototype]]` to another object. Property lookup walks this **prototype chain** until it finds the property or reaches `null`. `class` syntax is sugar over prototypes.
+### A bound event handler never gets removed. Why can two identical-looking bind calls fail? {basic, hot, id=1m9x2w}
+Each `bind` call returns a different function object. Store the bound handler and reuse it for removal. `call` and `apply` invoke immediately with a receiver and do not create a reusable handler.
 
-```js
-const animal = { speak() { return `${this.name} makes a sound`; } };
-const dog = Object.create(animal);
-dog.name = 'Rex';
-dog.speak(); // found on the prototype
-```
+#### Practice task
+Register `view.render.bind(view)`, then try to remove a fresh binding. How many listeners remain after adding it once?
+
+> [!check] One listener remains. Remove the exact function reference originally registered.
+
+### Two users seem to share an empty preferences array. Where might prototype lookup be involved? {mid, id=zakyy4}
+Instances can inherit the same mutable object from their prototype. Mutating the array changes what both instances see. Initialize per-user arrays on each instance and keep reusable methods on the prototype.
+
+#### Practice task
+Push tea through user A's inherited favorites. Predict B's favorites before and after fixing initialization.
+
+> [!check] With the shared prototype array B sees tea. With a new array per instance B stays empty.
 
 ## Async JavaScript
 
-### Explain the browser event loop: microtasks vs macrotasks. {mid, hot}
-JS runs on one call stack. When the stack is empty:
-1. Run **all microtasks** (Promise callbacks, `queueMicrotask`, MutationObserver).
-2. Render if needed.
-3. Take **one macrotask** (setTimeout, setInterval, I/O, UI events), then back to step 1.
+### A spinner never paints while a batch chains resolved promises. What is the browser waiting for? {mid, hot, id=c6fv0g}
+The browser drains microtasks after the current task before it gets a rendering opportunity. A self-refilling promise chain can delay paint. Break up work across tasks or move heavy computation to a worker.
 
-```js
-console.log('A');
-setTimeout(() => console.log('B'), 0);
-Promise.resolve().then(() => console.log('C'));
-(async () => { console.log('D'); await null; console.log('E'); })();
-console.log('F');
-// A D F C E B
-```
+#### Practice task
+From one click handler log sync, schedule a resolved promise and schedule a zero-delay timer. Predict log order.
 
-> [!tip] Code after `await` runs as a **microtask**. Code before the first `await` runs synchronously.
+> [!check] Sync first, promise microtask second, timer in a later task. The exact paint moment depends on the browser.
 
-### Implement `Promise.all` (polyfill). {senior, hot}
-```js
-function promiseAll(promises) {
-  return new Promise((resolve, reject) => {
-    const results = [];
-    let done = 0;
-    if (promises.length === 0) return resolve([]);
-    promises.forEach((p, i) => {
-      Promise.resolve(p).then((value) => {
-        results[i] = value;            // keep order
-        if (++done === promises.length) resolve(results);
-      }, reject);                      // fail fast
-    });
-  });
-}
-```
+### You are implementing a combined loader. How should a Promise.all-style helper preserve input order? {senior, hot, id=1q9frs}
+Assign an index to each input, wrap it with `Promise.resolve`, and store each fulfillment at its original index. Resolve after all complete, handle an empty input immediately, and reject on the first rejection.
 
-### Implement debounce and throttle. {mid, hot}
-- **Debounce**: run only after calls **stop** for `delay` ms (search box, resize end).
-- **Throttle**: run **at most once** per `interval` (scroll, mousemove, button spam).
+#### Practice task
+A starts first, B finishes first. Predict the success array, the empty-input result and what happens if A rejects.
 
-```js
-function debounce(fn, delay = 300) {
-  let t;
-  return function (...args) {
-    clearTimeout(t);
-    t = setTimeout(() => fn.apply(this, args), delay);
-  };
-}
+> [!check] Success is [A result, B result]. Empty input fulfills with []. A rejection rejects the group while other work may continue.
 
-function throttle(fn, interval = 200) {
-  let last = 0;
-  return function (...args) {
-    const now = Date.now();
-    if (now - last >= interval) { last = now; fn.apply(this, args); }
-  };
-}
-```
+### A search field and a scroll meter both fire rapidly. Which one should debounce and which should throttle? {mid, hot, id=1239jy}
+Debounce search until typing pauses. Throttle the scroll meter when it needs periodic progress during movement. Specify leading and trailing behavior because it determines whether the last value is shown.
+
+#### Practice task
+With a 200 ms trailing debounce, type at 0, 80 and 130 ms. When is the earliest final search?
+
+> [!check] Around 330 ms. Each input restarts the delay, and scheduler load can make it later.
 
 ## Objects & Data
 
-### Shallow copy vs deep copy {mid, hot}
-- **Shallow** (`{...obj}`, `Object.assign`, `arr.slice()`): copies top-level only; nested objects are **shared**.
-- **Deep**: `structuredClone(obj)` (modern, handles Dates, Maps, cycles). `JSON.parse(JSON.stringify(obj))` loses Dates, functions, `undefined` and fails on cycles.
+### Editing an order draft also changes the saved copy. Why did object spread fail? {mid, hot, id=5i5s2k}
+Spread copies one level. A nested line item can still be the same object in both orders. Copy each changed path or use an appropriate deep clone for data-only snapshots.
 
-```js
-const a = { user: { name: 'A' } };
-const b = { ...a };
-b.user.name = 'B';
-a.user.name; // 'B', shared nested object
-```
+#### Practice task
+Change quantity on line zero while preserving untouched lines. Which references should differ from the saved order?
 
-### `map` vs `forEach` vs `filter` vs `reduce` {basic}
-- `forEach`: loop for side effects, returns `undefined`.
-- `map`: returns a **new array** of the same length with transformed items.
-- `filter`: returns a new array of items that pass a test.
-- `reduce`: folds the array into **one value** (sum, object grouping).
+> [!check] The draft order, its lines array and the edited line differ. Untouched immutable lines can be shared.
 
-```js
-const total = cart.reduce((sum, i) => sum + i.price * i.qty, 0);
-const byStatus = orders.reduce((acc, o) => ((acc[o.status] ??= []).push(o), acc), {});
-```
+### A sales report needs paid orders, their totals and a grand total. Which array operations express that? {basic, id=z63q5w}
+Filter selects the eligible orders, map projects their totals, and reduce accumulates them with an initial zero. Use forEach for deliberate side effects. For a large stream, a single pass can avoid intermediate arrays.
 
-### `==` vs `===`, `null` vs `undefined`, `??` vs `||` {basic, hot}
-- `===` compares without coercion. Use it.
-- `undefined`: declared but not assigned / missing property. `null`: intentionally empty.
-- `a || b` falls back on **any falsy** value (`0`, `''`, `false`). `a ?? b` falls back only on `null`/`undefined`.
+#### Practice task
+Given paid 30, failed 40 and paid 0, predict the projected array and total.
 
-```js
-const qty = 0;
-qty || 1; // 1, probably a bug
-qty ?? 1; // 0
-```
+> [!check] The array is [30, 0] and the sum is 30. A zero-valued paid order still belongs in the report.
 
-### What are `Map`, `Set`, `WeakMap`? {mid}
-- `Map`: key-value with **any key type**, keeps insertion order, has `size`. Better than objects for frequent add/remove.
-- `Set`: unique values. `[...new Set(arr)]` removes duplicates.
-- `WeakMap`: keys must be objects and are **weakly held**, so they can be garbage collected. Good for caching data tied to DOM nodes or objects without leaks.
+### Free delivery shows the default fee when the API returns zero. Which fallback caused it? {basic, hot, id=z6uk4s}
+Logical OR treats zero as falsy. Use nullish coalescing when only null or undefined means missing. Validate other invalid values at the boundary according to the contract.
 
-### Event delegation and bubbling {mid}
-Events **bubble** from the target up to its ancestors. **Event delegation** attaches one listener on a parent and checks `event.target`, instead of one listener per child. It works for elements added later and uses less memory.
+#### Practice task
+Compute `fee ?? 50` for 0, null and undefined.
 
-```js
-list.addEventListener('click', (e) => {
-  const item = e.target.closest('li[data-id]');
-  if (item) remove(item.dataset.id);
-});
-```
+> [!check] The results are 0, 50 and 50. A legitimate free delivery stays free.
+
+### A page attaches metadata to DOM elements that can disappear. Which collection suits that lifetime? {mid, id=py115k}
+Use a WeakMap keyed by the element if metadata is useful only while the element exists. Use a Map when you must enumerate entries, and a Set for unique membership such as selected invoice IDs.
+
+#### Practice task
+The requirements change to exporting every recorded element ID. Can the same WeakMap provide that list?
+
+> [!check] WeakMap entries cannot be enumerated. Keep an explicit collection of exportable IDs with a cleanup policy.
+
+### New rows lack click handlers after a table refresh. How can one listener cover them? {mid, id=6djrjv}
+Delegate clicks from a stable ancestor. Use the event target's closest matching action element and verify it belongs to the table. The bubbled event works for new rows too.
+
+#### Practice task
+Click an icon nested inside a row's Delete button, then click a plain cell. Which clicks dispatch an action?
+
+> [!check] The nested icon resolves to its button and acts on that row. The plain cell has no matching action and is ignored.

@@ -3,210 +3,156 @@ id: devops
 title: DevOps & Cloud
 short: DevOps
 color: #f97316
-blurb: Docker, CI/CD, Nginx, Linux, AWS, Kubernetes basics, zero-downtime deployments, monitoring and the "how do you deploy this" questions full-stack devs now get.
+blurb: Follow a request through a deployment and decide when to drain, roll back or promote a release.
 ---
 
 ## Cheatsheet
-- **Image** = read-only template; **container** = running instance of an image.
-- Small images: **multi-stage builds**, slim/alpine base, `.dockerignore`, copy `package.json` first for **layer caching**.
-- CI = build + test on every push; CD = deploy automatically (or with one approval) after CI passes.
-- Zero downtime: **rolling**, **blue-green** or **canary** deploys + health checks + backward-compatible DB migrations.
-- Nginx: reverse proxy, TLS termination, load balancing, gzip, static files, rate limiting.
-- Logs, metrics, traces = the **three pillars of observability**.
-- Secrets never in git or images: use env vars from a **secret manager** (AWS Secrets Manager, Vault, GitHub secrets).
-- Kubernetes: **Pod** (containers), **Deployment** (replicas + rolling updates), **Service** (stable network), **Ingress** (HTTP routing), **HPA** (autoscaling).
-- Useful Linux: `top/htop`, `df -h`, `free -m`, `ss -tulpn`, `journalctl -u`, `tail -f`, `grep`, `chmod/chown`.
+- Promote the tested image digest across environments.
+- Readiness decides when traffic starts. Draining gives existing requests time to finish.
+- Page on failed customer outcomes and use infrastructure metrics to explain them.
 
 ## Docker
 
-### What is Docker and why use it? Image vs container? {basic, hot}
-Docker packages an app with **everything it needs** (runtime, libraries, config) into an image, so it runs the same on every machine: "works on my machine" goes away.
+### A redeployed container loses yesterday's uploads. What did the image actually preserve? {basic, hot, id=16nzm8}
+An image packages the application and its dependencies. Files written into a container's writable layer belong to that instance. Put user uploads in durable object storage or a volume with the required lifetime.
 
-- **Image**: read-only, layered template built from a Dockerfile.
-- **Container**: a running, isolated instance of an image (its own filesystem, network, processes).
-- Containers share the host **kernel**, so they are much lighter than VMs.
+#### Practice task
+Start two replicas behind a router. An upload lands on A and a download lands on B. Which storage design serves the same bytes?
 
-### Write a production Dockerfile for a Node.js app. {mid, hot}
-```dockerfile
-# ---- build stage ----
-FROM node:22-alpine AS build
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci
-COPY . .
-RUN npm run build
+> [!check] Both replicas need access to the same stored object and a durable reference to it. Separate local directories cannot guarantee that.
 
-# ---- runtime stage ----
-FROM node:22-alpine
-ENV NODE_ENV=production
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci --omit=dev && npm cache clean --force
-COPY --from=build /app/dist ./dist
-USER node
-EXPOSE 3000
-HEALTHCHECK CMD wget -qO- http://localhost:3000/health || exit 1
-CMD ["node", "dist/server.js"]
-```
+### A one-line Node source edit reinstalls every dependency in Docker. How would you reorder the build? {mid, hot, id=1iyp6w}
+Copy the package manifest and lockfile, run npm ci, then copy changing source and compile. Use a runtime stage containing the compiled app and its runtime dependencies. Exclude host node_modules from the build context.
 
-Key points to say:
-- **Multi-stage** build → small final image without dev dependencies and source.
-- Copy `package*.json` and install **before** copying code → dependency layer is cached.
-- Run as **non-root** user, add a `.dockerignore` (node_modules, .git, .env).
-- `npm ci` for reproducible installs.
+#### Practice task
+Predict the first invalidated layer after a source edit and after a lockfile edit.
 
-### Dockerfile for a Laravel app (PHP-FPM + Nginx) {mid}
-Typical setup: one container for **PHP-FPM** (app code), one for **Nginx** (proxy to FPM), plus MySQL/Redis/queue worker containers via Docker Compose.
+> [!check] Source changes invalidate the source copy and following layers. A new lockfile also invalidates dependency installation.
 
-```dockerfile
-FROM php:8.3-fpm-alpine
-RUN docker-php-ext-install pdo_mysql opcache bcmath
-COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
-WORKDIR /var/www
-COPY composer.* ./
-RUN composer install --no-dev --no-scripts --prefer-dist
-COPY . .
-RUN composer dump-autoload -o && php artisan config:cache && php artisan route:cache \
-    && chown -R www-data:www-data storage bootstrap/cache
-USER www-data
-```
+### Your Laravel web container is healthy, but queue jobs run yesterday's code. What would you deploy together? {mid, id=k4ch2d}
+Build the app and its Composer dependencies once. Run PHP-FPM and queue workers from the same immutable release with different startup commands. Drain and restart long-lived workers during deployment, accounting for old jobs still in the queue.
 
-Run the queue worker as a separate container using the same image: `php artisan queue:work`.
+#### Practice task
+A queued job was serialized before the release. Which compatibility test should the new worker pass?
 
-### `CMD` vs `ENTRYPOINT`, `COPY` vs `ADD` {basic}
-- `ENTRYPOINT`: the fixed executable. `CMD`: default arguments (easily overridden by `docker run image other-cmd`).
-- `COPY`: copies local files (prefer it). `ADD`: also extracts tar files and can download URLs.
+> [!check] It should decode and process the old payload or route its version to a compatible handler.
 
-### What is Docker Compose? {basic}
-A YAML file to define and run **multi-container** apps locally: app, database, Redis, worker, with networks and volumes. `docker compose up -d`.
+### A container ignores shutdown until Docker kills it. What would you inspect in its startup command? {basic, id=12hc0l}
+Check which process is PID 1 and whether it receives termination signals. Use exec-form startup or have a wrapper exec the application after setup. Ensure the application actually handles shutdown within the grace period.
 
-**Volumes** persist data (DB files) beyond the container's life; **networks** let containers talk by service name (`mysql:3306`).
+#### Practice task
+Sketch the process tree before and after replacing a shell wrapper's last line with exec.
+
+> [!check] Before, the shell can sit between Docker and the child. After exec, the app replaces the shell and receives the signal directly.
+
+### A Compose app tries localhost for its database and refuses the connection. Which host should it use? {basic, id=1evq00}
+Inside the app container, localhost refers to that container. Connect to the database service name and its container port on the shared Compose network. Retry initial connections while the database becomes ready.
+
+#### Practice task
+A database publishes host port 5433 to container port 5432 and is named db. Give the endpoint for the app and a host-side client.
+
+> [!check] The app uses db port 5432. A client on the host uses localhost port 5433 if published there.
 
 ## CI/CD
 
-### Explain a CI/CD pipeline you have built. {mid, hot}
-A typical pipeline (GitHub Actions / GitLab CI / Jenkins):
+### A release passed staging. How do you prove production received the same build? {mid, hot, id=t14h8e}
+Build once in CI, record the image digest and promote that digest after tests and smoke checks. Supply environment-specific configuration at runtime. Record the deployed digest alongside release health metrics.
 
-1. **Trigger** on push / pull request.
-2. **Install** dependencies (with cache).
-3. **Lint + type check + unit tests**.
-4. **Build** Docker image, tag with the commit SHA, push to a registry (ECR / Docker Hub).
-5. **Security scan** (npm audit, Trivy).
-6. **Deploy to staging** automatically, run smoke tests.
-7. **Deploy to production** on merge to main or with manual approval.
-8. **Run migrations**, health check, and **roll back** automatically if it fails.
+#### Practice task
+The staging and production images share a tag but have different digests. What can the release record establish?
 
-```yaml
-name: ci
-on: [push]
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - run: npm ci
-      - run: npm run lint && npm test
-```
+> [!check] They are different image artifacts. Promote the tested digest to make artifact identity verifiable.
 
-### How do you deploy with zero downtime? {senior, hot}
-- **Rolling update**: replace instances a few at a time; the load balancer only sends traffic to instances that pass the **health check**.
-- **Blue-green**: run the new version (green) next to the old (blue), switch traffic at once; instant rollback by switching back.
-- **Canary**: send 5% of traffic to the new version, watch error rates, then increase.
+### A rolling deploy returns errors during the first 15 seconds of each new instance. What would you change? {senior, hot, id=jn3exe}
+Keep the new instance out of traffic until readiness passes. Preserve enough old ready capacity during startup and drain terminating instances. Use backward-compatible schema changes while both versions serve requests.
 
-Also needed:
-- **Graceful shutdown** (finish in-flight requests on SIGTERM).
-- **Backward-compatible DB migrations** (expand → migrate → contract): add a new column first, deploy code that writes both, remove the old column in a later release.
-- For PHP on a VM: build into a new release folder and **switch a symlink** (Envoyer/Deployer), then `php artisan queue:restart` and reload PHP-FPM.
+#### Practice task
+Draw a rollout where startup takes 15 seconds and an old request needs 5 seconds to finish.
 
-### How do you manage secrets and environment config? {mid}
-- Never commit `.env`; commit a `.env.example`.
-- CI secrets in GitHub/GitLab secrets; runtime secrets in **AWS Secrets Manager / Parameter Store / Vault / Kubernetes Secrets**.
-- Different values per environment (dev, staging, prod); rotate keys; least-privilege IAM roles instead of long-lived access keys.
+> [!check] Start the new instance, wait for readiness, shift traffic, then give the old instance time to finish its in-flight request.
+
+### A secret rotates successfully in the vault but workers still use the old value. Where can rotation stall? {mid, id=j8rhlu}
+Trace how each process obtains the credential. An environment value injected at startup stays in that process until restarted. Support a bounded overlap if available, roll consumers to the new value and verify usage before revocation.
+
+#### Practice task
+List the observation you need before disabling the old credential on an API with four workers.
+
+> [!check] Confirm successful authentication with the new credential from every live consumer, including background and scheduled workers.
 
 ## Servers & Networking
 
-### What does Nginx do in your stack? {mid, hot}
-- **Reverse proxy** to Node (port 3000) or PHP-FPM.
-- **TLS/HTTPS termination** (Let's Encrypt certificates).
-- **Load balancing** across several app instances.
-- Serve **static files** and cache them; gzip/brotli compression.
-- Rate limiting, request size limits, security headers.
+### Nginx logs a one-second request, but the app logs only 50 ms of work. Where else could time go? {mid, hot, id=147zak}
+Compare request time with upstream connect, header and response timing. Inspect buffering, queues and client transfer duration. A fast handler can finish while Nginx is still sending a large response to a slow client.
 
-```nginx
-upstream api { server 127.0.0.1:3000; server 127.0.0.1:3001; }
-server {
-  listen 443 ssl http2;
-  server_name api.example.com;
-  location / {
-    proxy_pass http://api;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header Upgrade $http_upgrade;     # WebSockets
-    proxy_set_header Connection "upgrade";
-  }
-}
-```
+#### Practice task
+A trace shows a fast upstream response and a slow total only on large downloads. Which measurement comes next?
 
-### What happens when you type a URL in the browser? {mid, hot}
-1. **DNS** lookup: domain → IP (browser cache → OS → resolver → root/TLD/authoritative).
-2. **TCP** handshake (and **TLS** handshake for HTTPS).
-3. Browser sends the **HTTP request**; it may hit a **CDN**, load balancer, Nginx, then the app server.
-4. App runs logic, queries DB/cache, returns a response.
-5. Browser parses HTML, builds the DOM and CSSOM, runs JS, **lays out and paints** the page, loading more resources in parallel.
+> [!check] Compare bytes sent and transfer duration by client or network, alongside upstream timing.
 
-### 502 vs 503 vs 504 errors {mid}
-- **502 Bad Gateway**: proxy got an invalid response; app crashed, wrong port, PHP-FPM down.
-- **503 Service Unavailable**: server overloaded or in maintenance; no healthy instances.
-- **504 Gateway Timeout**: app took too long (slow query, external API hanging); proxy timeout hit.
+### A page loads slowly only on the first visit. How do you separate connection setup from server work? {mid, hot, id=c3agfc}
+Inspect the browser waterfall for DNS, connection, TLS, waiting for the first byte and body transfer. A warm connection can reuse setup. Compare equivalent cache conditions so content caching does not hide the cause.
 
-### Useful Linux commands for debugging a server {basic}
-- CPU/memory: `top`, `htop`, `free -m`, `vmstat 1`
-- Disk: `df -h`, `du -sh *` (a full disk is a classic outage cause)
-- Ports/processes: `ss -tulpn`, `lsof -i :3000`, `ps aux | grep node`
-- Logs: `tail -f /var/log/nginx/error.log`, `journalctl -u app -f`
-- Network: `curl -I`, `dig`, `ping`, `traceroute`
-- Permissions: `chmod`, `chown`
+#### Practice task
+First visit spends 200 ms in TLS and 40 ms waiting for a byte. Which interval should shrink with connection reuse?
+
+> [!check] The new handshake cost can disappear. Server processing may still take about 40 ms.
+
+### The proxy sometimes returns 502, sometimes 504. How would you distinguish them during an incident? {mid, id=1ck51p}
+Inspect upstream details. A 502 points to an invalid or failed upstream exchange, such as a reset. A 504 means a gateway timeout. A 503 can signal unavailable capacity. Correlate logs before assigning a root cause.
+
+#### Practice task
+Classify an upstream connection reset and an upstream that never sends headers before the deadline.
+
+> [!check] A proxy commonly reports 502 for the reset and 504 for the timeout. Confirm its configured mappings.
+
+### A Linux host reports "no space left" with gigabytes free. Which resource could be exhausted? {basic, id=14k6po}
+Check the target mount with `df -h` and `df -i`. Many tiny files can exhaust inodes while data blocks remain free. Find which producer is creating files and apply a retention policy.
+
+#### Practice task
+Cache entries each use a new file. Bytes are 40% used and inodes 100%. Would compressing each file fix new-file creation?
+
+> [!check] No. Reduce file count or provide inode capacity, then verify that new files can be created.
 
 ## Cloud & Kubernetes
 
-### Which AWS services have you used and for what? {mid, hot}
-| Service | Use |
-|---|---|
-| **EC2** | Virtual servers |
-| **S3** | File storage (uploads, backups, static sites) + **CloudFront** CDN |
-| **RDS / Aurora** | Managed MySQL/Postgres with backups and read replicas |
-| **ElastiCache** | Managed Redis |
-| **SQS / SNS** | Queues and pub/sub |
-| **Lambda** | Serverless functions (image resize, webhooks) |
-| **ECS / EKS** | Run containers |
-| **ALB** | Load balancer with health checks |
-| **IAM** | Users, roles, permissions |
-| **CloudWatch** | Logs, metrics, alarms |
-| **Route 53** | DNS |
+### A photo upload needs a preview, but resizing slows the API. How would you split it on AWS? {mid, hot, id=1qzdyx}
+Store the original in S3, queue a resize request and let a worker produce a thumbnail. Acknowledge the upload once durably stored under the agreed contract. Make repeated work on the same version safe.
 
-### Kubernetes basics: Pod, Deployment, Service, Ingress {mid}
-- **Pod**: smallest unit; one or more containers sharing network and storage.
-- **Deployment**: keeps N replicas of a pod running and does **rolling updates** and rollbacks.
-- **Service**: stable IP/DNS name that load-balances across pods.
-- **Ingress**: HTTP routing from outside (domains, paths, TLS).
-- **ConfigMap / Secret**: configuration and secrets.
-- **HPA**: scale pods automatically on CPU/memory/custom metrics.
-- **Liveness probe** (restart if dead) vs **readiness probe** (don't send traffic until ready).
+#### Practice task
+The same object-created event arrives twice, and tomorrow the photo is replaced. Choose the thumbnail identity.
 
-### Horizontal vs vertical scaling {basic, hot}
-- **Vertical (scale up)**: bigger machine (more CPU/RAM). Simple, but has a ceiling and usually downtime.
-- **Horizontal (scale out)**: more machines behind a load balancer. Near-unlimited and fault tolerant, but the app must be **stateless** (sessions in Redis, files in S3).
+> [!check] Include the object key, source version and transformation spec. Duplicate deliveries converge while a replacement produces a distinct thumbnail.
+
+### A Kubernetes rollout has running Pods but no traffic reaches them. Which link would you inspect? {mid, id=t46728}
+Follow ingress routing to the Service, then inspect selected ready endpoints and target ports. A Running Pod can still fail readiness or have labels that do not match the Service selector.
+
+#### Practice task
+Two ready Pods have app=orders-v2 but the Service selects app=orders. Predict the endpoint set.
+
+> [!check] Neither Pod matches. Correct labels or selectors to include the intended release and verify ready endpoints appear.
+
+### Adding web replicas barely changes throughput. When would scaling up or out help? {basic, hot, id=1k83rm}
+Identify the saturated resource. More stateless replicas help when work can spread and downstream capacity exists. A single hot database row serializes updates regardless of web replica count. Measure waiting time at each tier.
+
+#### Practice task
+Compare two traces, one dominated by web CPU and one by lock wait on one row. Which benefits from more web replicas?
+
+> [!check] The CPU-bound tier may benefit. The lock-bound workload needs shorter contention, a different write design or reduced demand.
 
 ## Monitoring
 
-### How do you monitor a production application? {mid, hot}
-- **Logs**: structured JSON logs with request ID, shipped to ELK / Loki / CloudWatch.
-- **Metrics**: request rate, error rate, latency (p95/p99), CPU, memory, queue length; Prometheus + Grafana or Datadog.
-- **Traces**: follow one request across services (OpenTelemetry, Jaeger).
-- **Error tracking**: Sentry.
-- **Alerts** on symptoms users feel (error rate, latency, failed payments), with on-call runbooks.
-- **Uptime checks** and health endpoints.
+### A 5% canary looks healthy on the service-wide graph. Would you promote it? {senior}
+Compare the canary with the old release on the same route, region and traffic mix. A small rollout can fail badly while the overall success rate barely moves. Check sample size and stop the rollout when the canary exceeds the agreed error budget.
 
-> [!say] "We track the RED metrics (rate, errors, duration) per endpoint, alert on p99 latency and 5xx rate, and every log line carries a correlation ID so we can trace one request end to end."
+#### Practice task
+The old release handled 9,500 requests with 19 errors. The canary handled 500 with 10 errors. Calculate both error rates and decide whether to promote if the release limit is 0.5%.
+
+> [!check] The old version failed 0.2% of requests. The canary failed 2%. The combined rate is just 0.29%, which hides the regression. Pause promotion and investigate the canary errors.
+
+### Your hosts are green while customers cannot check out. What should page the on-call engineer? {mid, hot, id=etplom}
+Measure the customer outcome, such as the rate of successful valid checkout attempts and their latency. Alert on sustained harm or rapid error-budget burn. Use host metrics and traces to diagnose the alert.
+
+#### Practice task
+All requests return HTTP 200 but the body says payment unavailable. Design a signal that detects this failure.
+
+> [!check] Count successful business outcomes against eligible attempts, with a reason for unsuccessful checkouts. CPU and HTTP status alone miss it.

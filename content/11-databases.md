@@ -3,165 +3,128 @@ id: databases
 title: Databases
 short: Databases
 color: #b7791f
-blurb: MySQL, PostgreSQL, MongoDB and Redis: indexes, joins, transactions and isolation, normalization, SQL vs NoSQL, and the query-writing questions asked in coding rounds.
+blurb: Design indexes for real queries and reason through ties, locks and stale reads.
 ---
 
 ## Cheatsheet
-- **ACID**: Atomicity, Consistency, Isolation, Durability.
-- Indexes are usually **B-trees**; composite index follows the **leftmost prefix** rule.
-- Index columns used in `WHERE`, `JOIN`, `ORDER BY`; too many indexes slow down writes.
-- `INNER JOIN` = matching rows only; `LEFT JOIN` = all left rows + matches (or NULL).
-- `WHERE` filters rows **before** grouping; `HAVING` filters **after** `GROUP BY`.
-- Isolation levels: Read Uncommitted → Read Committed → **Repeatable Read (MySQL default)** → Serializable.
-- SQL for relations and transactions (orders, payments); NoSQL for flexible schemas and huge scale.
-- Redis: cache, sessions, rate limits, queues, locks, leaderboards; data lives **in memory**.
+- A unique constraint should use the same scope as the business identifier.
+- Filter source rows before grouping and aggregated groups afterward.
+- Give transfers a stable identity so a lost reply can be recovered.
 
 ## SQL Fundamentals
 
-### What is an index and how does it work? {basic, hot}
-An index is a separate data structure (usually a **B+ tree**) that keeps column values sorted with pointers to rows, so the DB can **find rows without scanning the whole table**, like a book index.
+### Customer support searches millions of orders by external reference. Which index would you create? {basic, hot, id=1qyu2v}
+Index the lookup key with its real scope. If a partner reference is unique only within that partner, use a unique composite index on partner and reference. Check the query plan and account for extra work on writes.
 
-- Speeds up `WHERE`, `JOIN`, `ORDER BY`, `GROUP BY`.
-- Costs disk space and **slows down INSERT/UPDATE/DELETE** (each index must be updated).
-- **Clustered index** (InnoDB primary key): the table rows are stored in PK order. **Secondary indexes** store the PK to find the row.
-- **Covering index**: contains all columns the query needs, so the table isn't touched.
+#### Practice task
+Partner A and partner B both send reference 123. Which uniqueness rule permits both yet catches A's replay?
 
-### Composite indexes and the leftmost prefix rule {mid, hot}
-An index on `(user_id, status, created_at)` can be used for:
-- `WHERE user_id = ?`
-- `WHERE user_id = ? AND status = ?`
-- `WHERE user_id = ? AND status = ? ORDER BY created_at`
+> [!check] A unique constraint on (partner_id, external_reference) allows each partner one 123.
 
-But **not** efficiently for `WHERE status = ?` alone, because `user_id` (the leftmost column) is missing.
+### An index starts with tenant, then status, then date. Which inbox query uses its ordering best? {mid, hot, id=1cil0z}
+Matching tenant and status by equality leaves date ordered within that slice of a B-tree. A tenant-only query spanning multiple statuses can still use the tenant prefix but may need a separate date sort. Verify with the plan.
 
-==Order columns: equality filters first, then range filters / sort column.==
+#### Practice task
+Compare an open-ticket inbox with an all-status inbox for one tenant. Which can naturally scan that index by date?
 
-### Types of joins {basic, hot}
-| Join | Returns |
-|---|---|
-| `INNER JOIN` | Rows with a match in both tables |
-| `LEFT JOIN` | All rows from left + matches from right (NULL if none) |
-| `RIGHT JOIN` | All rows from right + matches from left |
-| `FULL OUTER JOIN` | All rows from both (not in MySQL; use UNION) |
-| `CROSS JOIN` | Every combination |
-| Self join | A table joined to itself (employee → manager) |
+> [!check] The open-ticket query fixes the first two columns. The all-status query encounters separate date-ordered ranges per status.
 
-```sql
--- Users who never placed an order
-SELECT u.* FROM users u LEFT JOIN orders o ON o.user_id = u.id WHERE o.id IS NULL;
-```
+### A billing report must include customers who placed zero orders. Why did a LEFT JOIN lose them? {basic, hot, id=1o1ae4}
+A WHERE filter on the right table can discard null-extended rows. Put the qualifying order conditions in the join and count a non-null order ID so customers with no matches receive zero.
 
-### `WHERE` vs `HAVING`, `GROUP BY` {basic}
-`WHERE` filters rows **before** grouping; `HAVING` filters **groups** after aggregation.
+#### Practice task
+Customer A has no orders, B has one paid order and C has one failed order. Predict the paid counts.
 
-```sql
-SELECT user_id, COUNT(*) AS orders, SUM(amount) AS total
-FROM orders
-WHERE status = 'paid'
-GROUP BY user_id
-HAVING SUM(amount) > 10000
-ORDER BY total DESC;
-```
+> [!check] A gets zero, B one and C zero when paid status is part of the join condition.
 
-### Classic SQL questions: second-highest salary, duplicates, top N per group {mid, hot}
-```sql
--- Second highest salary
-SELECT MAX(salary) FROM employees WHERE salary < (SELECT MAX(salary) FROM employees);
--- or with window functions (handles ties)
-SELECT salary FROM (
-  SELECT salary, DENSE_RANK() OVER (ORDER BY salary DESC) AS r FROM employees
-) t WHERE r = 2 LIMIT 1;
+### Which customers spent over 500 last month? Where do the date and total filters go? {basic, id=5hbcsa}
+Filter individual eligible transactions in WHERE, group by customer and filter the resulting SUM in HAVING. Use a half-open date range and define whether refunds count toward net spend.
 
--- Find duplicate emails
-SELECT email, COUNT(*) FROM users GROUP BY email HAVING COUNT(*) > 1;
+#### Practice task
+A customer spends 300 twice in the month and 800 the month before. What total should the threshold test use?
 
--- Top 3 earners in each department
-SELECT * FROM (
-  SELECT e.*, ROW_NUMBER() OVER (PARTITION BY dept_id ORDER BY salary DESC) AS rn FROM employees e
-) t WHERE rn <= 3;
-```
+> [!check] 600 from the chosen month. Applying the threshold to each individual row would incorrectly exclude that customer.
 
-> [!tip] Know `ROW_NUMBER` vs `RANK` vs `DENSE_RANK`: with ties (100, 100, 90) they give 1,2,3 / 1,1,3 / 1,1,2.
+### Two people tie for first salary in their department. How do you return everyone in the top two pay bands? {mid, hot, id=1dbast}
+Exclude unknown salaries, then apply `DENSE_RANK()` partitioned by department and ordered by salary descending. Filter ranks up to two in an outer query. Use employee ID only for final display order.
 
-### What is normalization? When do you denormalize? {mid}
-Normalization organises tables to **remove duplicate data** and update anomalies.
-- **1NF**: atomic values, no repeating groups.
-- **2NF**: no partial dependency on part of a composite key.
-- **3NF**: no transitive dependency (non-key column depending on another non-key column).
+#### Practice task
+In one department salaries are 100, 100, 90 and 80. Assign each dense rank and identify the returned rows.
 
-**Denormalize** for read performance: store `order_total` or `comments_count`, summary/reporting tables, copying product name into `order_items` (also needed historically: the product price at time of order).
+> [!check] Ranks are 1, 1, 2 and 3. Both 100 earners and the 90 earner qualify.
+
+### A customer edits their address. Should last month's invoice change too? {mid, id=hucn2u}
+Keep the current customer address in its own record. Snapshot the billing address when issuing the invoice because it records a historical fact. Update each copy according to what it represents.
+
+#### Practice task
+Change a customer's city after invoice A, then issue invoice B. Which city should appear on each invoice?
+
+> [!check] A keeps its original city. B records the newly applicable address.
 
 ## Transactions
 
-### What does ACID mean? {basic, hot}
-- **Atomicity**: all statements in a transaction succeed or none do.
-- **Consistency**: the DB moves from one valid state to another (constraints hold).
-- **Isolation**: concurrent transactions don't see each other's partial work.
-- **Durability**: once committed, data survives crashes (written to the log).
+### A customer saves a new address and immediately sees the old one. Where should the next read go? {senior}
+If the write committed on the primary, an asynchronous read replica may still be behind. For a read-your-writes guarantee, route that customer's next read to the primary or wait for a replica to reach the write's commit position within a deadline.
 
-Example: transfer money: debit A and credit B must both happen or neither.
+#### Practice task
+The save response carries commit position 105. Replica A has applied up to 103 and B up to 106 on the same log. Which sources can serve the confirmation page immediately?
 
-### Explain isolation levels and read anomalies. {senior, hot}
-| Level | Dirty read | Non-repeatable read | Phantom read |
-|---|---|---|---|
-| Read Uncommitted | Possible | Possible | Possible |
-| Read Committed (Postgres default) | No | Possible | Possible |
-| Repeatable Read (MySQL default) | No | No | Possible* |
-| Serializable | No | No | No |
+> [!check] The primary or B can show the saved change. A must catch up first. A fixed sleep would only guess how long replication takes.
 
-- **Dirty read**: reading uncommitted data from another transaction.
-- **Non-repeatable read**: same row read twice gives different values.
-- **Phantom read**: same query returns new rows.
+### A transfer debits one wallet before the process crashes. What should the database guarantee? {basic, hot, id=hzi911}
+Commit the debit and credit in one transaction with sufficient-funds enforcement and a unique transfer ID. Before commit, both changes roll back on failure. After commit, a lost reply can be recovered by looking up that ID.
 
-*InnoDB prevents most phantoms with next-key (gap) locks. Higher isolation = more locking and less concurrency.
+#### Practice task
+Start with balances 100 and 10 and transfer 30. List the only valid balance pairs after recovery.
 
-### What is a deadlock and how do you handle it? {senior}
-Two transactions each hold a lock the other needs, so both wait forever. The DB detects it and **kills one** (MySQL error 1213).
+> [!check] Either (100, 10) or (70, 40). The total remains 110 and replay must not transfer another 30.
 
-- **Retry** the failed transaction (Laravel `DB::transaction($fn, 3)`).
-- Always lock rows in the **same order** (e.g. by ascending ID).
-- Keep transactions **short**; don't call external APIs inside them.
-- Proper indexes so updates lock fewer rows.
+### A report reads balances twice and sees two different totals. Which isolation behavior matters? {senior, hot, id=16402f}
+At statement-snapshot read committed, each statement can see newer commits. Use one consistent snapshot for a report requiring an as-of view. For multi-row write rules, check the engine's isolation guarantees and retry policy separately.
+
+#### Practice task
+A transfer commits between report queries. Specify which version both queries should see for a start-of-report snapshot.
+
+> [!check] Both should see the state visible when the snapshot was established, even if another transaction commits later.
+
+### One transfer locks wallet A then B, another locks B then A. How do you handle the deadlock? {senior, id=1cxz4x}
+Acquire wallet locks in a consistent ID order and keep transactions short. Still handle a database-selected deadlock victim by retrying the entire transaction with a bounded policy and a stable operation ID.
+
+#### Practice task
+Two requests move money in opposite directions between wallets 8 and 3. Write their lock order.
+
+> [!check] Both lock 3 first and 8 second, regardless of transfer direction.
 
 ## NoSQL & Redis
 
-### SQL vs NoSQL: when to use which? {mid, hot}
-| | SQL (MySQL, Postgres) | NoSQL (MongoDB, DynamoDB) |
-|---|---|---|
-| Schema | Fixed, enforced | Flexible documents |
-| Relations | Joins, foreign keys | Embed or reference; joins are limited |
-| Transactions | Strong ACID | Supported, but designed around single documents |
-| Scaling | Vertical + read replicas, sharding is harder | Built for horizontal sharding |
-| Best for | Orders, payments, inventory, reporting | Catalogues with varied attributes, logs, events, content, high-scale key lookups |
+### An order must enforce unique reservations across products. Would you start with documents or relational tables? {mid, hot, id=gpg46x}
+Start from the required consistency boundary and access patterns. Relational constraints and transactions fit cross-record reservations. Documents fit data read and updated together, provided document growth and cross-document rules are manageable.
 
-> [!say] "For payments and orders I want relational integrity and transactions, so SQL. For flexible product attributes or activity feeds, a document store can fit. Many systems use both."
+#### Practice task
+Model a cart summary and a globally unique seat claim. Which operation requires storage-level arbitration?
 
-### MongoDB: embedding vs referencing; what is the aggregation pipeline? {mid}
-- **Embed** data that is read together and bounded in size (order with its line items, user with addresses).
-- **Reference** data that is large, unbounded or shared (user's millions of logs, products used by many orders).
-- Document limit is 16 MB.
+> [!check] The seat claim needs a unique or conditional write shared by all claimants. A cart summary alone cannot enforce it.
 
-The **aggregation pipeline** processes documents in stages: `$match → $group → $sort → $project → $lookup` (join).
+### Would you embed every review inside a MongoDB product document? {mid, id=1k4xln}
+Embed small, bounded data read with the product. An unbounded review list grows the document and makes the product a hot write target. Store reviews separately by product ID and maintain a summary when it improves reads.
 
-```js
-db.orders.aggregate([
-  { $match: { status: 'paid' } },
-  { $group: { _id: '$userId', total: { $sum: '$amount' } } },
-  { $sort: { total: -1 } },
-  { $limit: 10 },
-]);
-```
+#### Practice task
+Design a product page showing average rating and 20 recent reviews. Which data is bounded?
 
-### What do you use Redis for? {mid, hot}
-- **Cache** (query results, rendered fragments) with TTL.
-- **Sessions** shared across servers.
-- **Rate limiting** with `INCR` + `EXPIRE`.
-- **Queues** (BullMQ, Laravel Horizon).
-- **Distributed locks** (`SET key val NX PX 30000`).
-- **Leaderboards** with sorted sets, counters, pub/sub for real-time.
+> [!check] The average and a limited preview are bounded. Keep the full reviews separately and index them by product and review order.
 
-Persistence: **RDB** snapshots and/or **AOF** log. Eviction policies like `allkeys-lru` when memory is full.
+### Redis evicts a key under memory pressure. Which checkout data should survive? {mid, hot, id=4zk8z7}
+Cache recomputable catalog data in Redis with explicit freshness bounds. Keep authoritative orders and payment records in durable storage appropriate to their guarantees. Design a missing cache entry as a normal read path.
 
-### Replication vs sharding {senior}
-- **Replication**: copies of the same data on several servers. A primary takes writes; **read replicas** take reads. Improves read scaling and availability. Watch **replication lag**: read-your-own-writes may need the primary.
-- **Sharding / partitioning**: split data across servers by a **shard key** (user_id, region). Scales writes and storage, but cross-shard queries and transactions get hard. Pick a key that spreads load evenly.
+#### Practice task
+Delete a product cache key and an order summary cache key in a test environment. What should the next read do?
+
+> [!check] Rebuild both from the authoritative records. Inventory ownership and payment history remain recoverable.
+
+### Read replicas helped catalog traffic, but writes still bottleneck. What changes with sharding? {senior, id=1y3r52}
+Replication copies data and can scale eligible reads. Sharding assigns different keys to different write owners. Choose a partition key that balances actual traffic and account for cross-shard transactions, queries and rebalancing.
+
+#### Practice task
+A single tenant produces 70% of writes. Would partitioning only by tenant solve that tenant's bottleneck?
+
+> [!check] Its writes still land on one shard. Consider a finer key if you can preserve the tenant's required transactions and queries.

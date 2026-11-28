@@ -3,330 +3,214 @@ id: nodejs
 title: Node.js
 short: Node.js
 color: #3c9a3f
-blurb: Event loop, async patterns, streams, clustering, Express internals, security and the production questions that separate juniors from seniors.
+blurb: Diagnose a stalled event loop, stream a large export and drain in-flight requests during a rollout.
 ---
 
 ## Cheatsheet
-- Node is **single-threaded for JS**, but libuv runs a **thread pool (default 4)** for fs, dns.lookup, crypto, zlib.
-- Event loop phases: ==timers → pending → poll → check → close==. `process.nextTick` and Promise microtasks run **between every phase**.
-- Order: sync code → `nextTick` queue → Promise microtasks → timers / I/O / `setImmediate`.
-- **Never block the loop**: heavy CPU work goes to `worker_threads`, a queue, or another service.
-- Streams = process data in chunks; `pipeline()` handles errors and **backpressure**.
-- Scale on one machine with **cluster / PM2** (one process per core); across machines with a load balancer.
-- Always handle `unhandledRejection` and `uncaughtException`: log, then **exit and let the process manager restart**.
-- Express middleware runs **in order**; an error handler has **4 args** `(err, req, res, next)`.
-- Secrets in env vars, `helmet`, rate limiting, input validation, parameterized queries.
+- A waiting database call gives the event loop a turn. A long JavaScript callback holds it.
+- When a writable stream signals backpressure, pause the producer.
+- Multiply the per-process pool size by the number of live replicas.
 
 ## Core & Event Loop
 
-### What is Node.js and why is it fast for I/O-heavy apps? {basic, hot}
-Node.js is a **JavaScript runtime built on Chrome's V8 engine** plus **libuv**, which provides the event loop and async I/O.
+### An API waits 80 ms for a database read. Why can one Node process serve another request meanwhile? {basic, hot, id=15zzqb}
+**Waiting frees the JavaScript thread.** When the database client yields on network I/O, the event loop can run another handler. The query still occupies a database connection until it finishes.
 
-It is fast for I/O because of its ==non-blocking, event-driven model==: while one request waits for the database, the same thread serves other requests. There is no thread-per-request overhead.
+#### Practice task
+Sketch two requests that each wait 80 ms. Give them two free connections, then only one.
 
-- Great for: APIs, real-time apps (chat, sockets), streaming, BFF/gateway layers.
-- Weak for: CPU-heavy work (image processing, big calculations) unless you use worker threads.
+> [!check] With two connections the waits can overlap. With one, the second query waits for the connection even though Node can accept its request.
 
-> [!say] "Node uses a single-threaded event loop with non-blocking I/O, so one process handles thousands of concurrent connections cheaply. CPU-heavy work is the weakness, and I move that to worker threads or a queue."
+### A 10 ms timer fires after 90 ms. Where did the other 80 ms go? {mid, hot, id=dbq888}
+**A timer sets the earliest eligible time.** If a request callback is still parsing a large document, the event loop must finish it before it can run the timer. Compare callback duration with event-loop delay. [Node.js event loop guide](https://nodejs.org/en/learn/asynchronous-work/event-loop-timers-and-nexttick)
 
-### Explain the event loop and its phases. {mid, hot}
-The event loop lets Node do non-blocking I/O on a single JS thread. Each loop iteration ("tick") goes through phases:
+#### Practice task
+Schedule a 10 ms timer, then do 80 ms of synchronous work in the same callback. Predict the earliest firing time.
 
-1. **Timers**: callbacks from `setTimeout` / `setInterval` whose time is up.
-2. **Pending callbacks**: some deferred system I/O callbacks (e.g. TCP errors).
-3. **Poll**: get new I/O events and run their callbacks; it waits here if nothing else is scheduled.
-4. **Check**: `setImmediate` callbacks.
-5. **Close callbacks**: e.g. `socket.on('close')`.
+> [!check] Roughly 80 ms after scheduling, plus any further scheduling delay. The timer was already eligible when the callback returned.
 
-==Between every phase (and after each callback) Node drains the `process.nextTick` queue first, then the Promise microtask queue.==
+### A batch processor recursively calls `process.nextTick`. Why do health checks stall? {mid, hot, id=1jjis1}
+Node drains the next-tick queue before returning to ordinary I/O. A batch that keeps refilling it can monopolize the thread. Process a bounded chunk and schedule the next chunk with `setImmediate`.
 
-```js
-console.log('1 sync');
-setTimeout(() => console.log('5 timeout'), 0);
-setImmediate(() => console.log('6 immediate'));
-Promise.resolve().then(() => console.log('4 promise'));
-process.nextTick(() => console.log('3 nextTick'));
-console.log('2 sync');
-// 1, 2, 3, 4, then 5/6 (order of timeout vs immediate can vary in the main module)
-```
+#### Practice task
+Split 10,000 cheap records into chunks of 100. Where would you yield, and what would you measure?
 
-> [!tip] Inside an I/O callback, `setImmediate` **always** runs before `setTimeout(fn, 0)`. That detail impresses interviewers.
+> [!check] Yield after each chunk with work remaining. Compare health-check p99 and total batch duration while tuning the chunk size.
 
-### `process.nextTick` vs `setImmediate` vs `setTimeout(fn, 0)` {mid, hot}
-| API | When it runs |
-|---|---|
-| `process.nextTick` | Right after the current operation, **before** promises and before the loop continues |
-| Promise `.then` | Microtask queue, after nextTick queue |
-| `setTimeout(fn, 0)` | Timers phase of the next loop iteration (min ~1ms) |
-| `setImmediate` | Check phase, right after poll |
+### Logins slow down file reads, yet a plain HTTP ping stays fast. Which queue would you inspect? {mid, hot, id=dtqzca}
+Asynchronous password hashing and filesystem work can share the **libuv worker pool**. A burst of hashes can queue reads while the event loop still handles sockets. Measure time waiting for those operations under login load.
 
-> [!warn] Recursive `process.nextTick` can **starve the event loop**: I/O never gets a turn. Prefer `setImmediate` for deferring work.
+#### Practice task
+Compare a ping route and a tiny file-read route during a controlled burst of password checks. Which result supports pool contention?
 
-### Is Node.js really single-threaded? {mid, hot}
-**Your JavaScript runs on one thread**, but Node itself is not single-threaded:
+> [!check] File-read latency rises alongside hash latency while ping and event-loop delay stay near baseline. Also check disk and CPU before changing pool size.
 
-- **libuv thread pool** (default 4, set via `UV_THREADPOOL_SIZE`) handles `fs`, `dns.lookup`, `crypto.pbkdf2`, `zlib`.
-- Network I/O uses OS async mechanisms (epoll, kqueue, IOCP), not the thread pool.
-- V8 has its own threads for garbage collection and compilation.
-- You can create threads with `worker_threads`.
+### A JSON import doubles latency on unrelated routes. What evidence would justify a worker thread? {senior, hot, id=cayy6y}
+Measure event-loop delay during the import and take a CPU profile. If parsing dominates the main thread, cap the input size and move expensive parsing to a bounded worker pool. Copying a huge payload to workers has a cost too.
 
-> [!key] If 4 slow `crypto.pbkdf2` calls are running, a 5th `fs.readFile` waits for a free pool thread. Raising `UV_THREADPOOL_SIZE` can fix hidden latency.
+#### Practice task
+Compare import throughput and ping p99 before and after moving parsing. What would count as a win?
 
-### What blocks the event loop and how do you detect it? {senior, hot}
-Anything **synchronous and long**: `JSON.parse` of a huge payload, sync `fs.*Sync` calls, complex regex (ReDoS), big loops, sorting huge arrays, sync crypto.
+> [!check] Ping p99 recovers under the same import load and the workers keep up within the CPU and memory budget.
 
-**Detect:**
-- `perf_hooks.monitorEventLoopDelay()` and alert when p99 lag rises.
-- APM (Datadog, New Relic, Elastic) event loop lag metrics.
-- `clinic doctor` / `clinic flame`, or `node --prof` and a flame graph.
+### A command runs locally but rejects `import` on the build server. What would you compare? {basic, id=1fatb9}
+Check the Node versions, the actual entry file and its nearest `package.json`. Use an explicit module format so the build and runtime agree. A copied output folder can lose its package metadata.
 
-**Fix:**
-- Move CPU work to **worker_threads** or a background job queue (BullMQ).
-- Split work into chunks with `setImmediate` between them.
-- Stream large data instead of loading it all.
+#### Practice task
+Package an ES module entry as `worker.mjs` and a CommonJS helper as `old.cjs`. Identify the module format of each after copying them.
 
-```js
-const { monitorEventLoopDelay } = require('perf_hooks');
-const h = monitorEventLoopDelay({ resolution: 20 });
-h.enable();
-setInterval(() => console.log('p99 lag ms', h.percentile(99) / 1e6), 5000);
-```
-
-### CommonJS vs ES Modules {basic}
-| | CommonJS | ES Modules |
-|---|---|---|
-| Syntax | `require` / `module.exports` | `import` / `export` |
-| Loading | Synchronous, at runtime | Static, async; enables tree-shaking |
-| Top-level await | No | Yes |
-| `__dirname` | Available | Use `import.meta.url` / `import.meta.dirname` |
-
-Enable ESM with `"type": "module"` in package.json or the `.mjs` extension.
+> [!check] The extensions preserve the two formats even without a surrounding package declaration. Check that the built imports still resolve.
 
 ## Async Patterns
 
-### Callbacks vs Promises vs async/await {basic, hot}
-- **Callbacks**: error-first `(err, data)`; nesting leads to "callback hell" and hard error handling.
-- **Promises**: chainable, one `.catch` for the chain, composable (`Promise.all`).
-- **async/await**: syntax over promises; reads like sync code and uses `try/catch`.
+### A receipt route returns success before the email operation settles. Where should its promise go? {basic, hot, id=qxq30s}
+An async function only waits for operations it awaits or returns. If success promises delivery, await the sender and handle rejection. If success promises acceptance, durably enqueue the work and say so in the response.
 
-> [!warn] `await` inside a `for` loop runs requests **one after another**. If they are independent, use `Promise.all` to run them in parallel.
+#### Practice task
+Stub the sender to reject after the handler starts. What should the client see under each contract?
 
-### `Promise.all` vs `allSettled` vs `race` vs `any` {mid, hot}
-| Method | Resolves when | Rejects when |
-|---|---|---|
-| `all` | All fulfil (array of values) | **First** rejection (fail-fast) |
-| `allSettled` | All settle (status per item) | Never |
-| `race` | First settles (either way) | First settles with a rejection |
-| `any` | First **fulfils** | All reject (`AggregateError`) |
+> [!check] Synchronous delivery reports failure. An accepted job can return success after durable enqueue and record the later delivery failure for retry.
 
-Use `allSettled` for dashboards where one widget failing should not break the page; `race` for timeouts.
+### One dashboard widget fails. How do you keep the other two useful? {mid, hot, id=1pjpg3}
+Each widget can succeed independently, so use `Promise.allSettled` and render each outcome. For a screen requiring every result, `Promise.all` lets a failure reject the group. Already-started operations can still finish.
 
-```js
-const withTimeout = (p, ms) =>
-  Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('Timeout')), ms))]);
-```
+#### Practice task
+Prices succeed, reviews reject and stock succeeds. Sketch the three states the dashboard renders.
 
-### How do you limit concurrency (e.g. call an API for 10,000 users)? {senior, hot}
-`Promise.all` on 10,000 calls opens 10,000 sockets at once. That can hit rate limits, exhaust memory or DB connections. ==Process in batches or use a pool with a fixed concurrency.==
+> [!check] Prices and stock show data. Reviews show an unavailable state with a retry scoped to reviews.
 
-```js
-async function mapLimit(items, limit, fn) {
-  const results = [];
-  let i = 0;
-  const workers = Array.from({ length: limit }, async () => {
-    while (i < items.length) {
-      const idx = i++;
-      results[idx] = await fn(items[idx]);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
-await mapLimit(users, 10, sendEmail);
-```
+### A mailing job has 10,000 recipients and the provider allows 20 in flight. How would you dispatch it? {senior, hot, id=la5s3k}
+Give 20 workers one shared queue. Each claims another recipient only after its current request settles. A requests-per-second quota needs a separate rate limiter, because fast completions can still produce a burst.
 
-Libraries: `p-limit`, `p-queue`, or move the work to a job queue (BullMQ) with workers.
+#### Practice task
+At 50 ms per send, estimate the throughput of 20 continuously busy workers. Would a quota of 100 sends per second hold?
 
-### What is an EventEmitter? {basic}
-Core class for the **pub/sub pattern**. Streams, HTTP servers and sockets all extend it.
+> [!check] Roughly 400 sends per second before overhead. Limit starts over time to stay within 100.
 
-```js
-const EventEmitter = require('events');
-class Order extends EventEmitter {}
-const order = new Order();
-order.on('paid', (id) => console.log('send invoice', id));
-order.emit('paid', 42);
-```
+### An order emits a `paid` event and then the process restarts. What happens to its invoice? {basic, id=jpq2nz}
+An EventEmitter calls local listeners in the emitting process. It keeps no durable delivery record. For an invoice that must survive a restart, save an outbox entry alongside the payment and let a retryable worker deliver it.
 
-> [!warn] An `'error'` event with no listener **crashes the process**. Also watch for "MaxListenersExceededWarning", which usually means a listener leak.
+#### Practice task
+Draw a crash immediately after payment commit. Point to the record a restarted worker reads.
+
+> [!check] The committed outbox row identifies the invoice to send. Give the send operation a stable key so replay does not bill or issue twice.
 
 ## Streams & Buffers
 
-### What are streams and why use them? {mid, hot}
-Streams process data **piece by piece** instead of loading it all into memory. Four types: **Readable, Writable, Duplex, Transform**.
+### An export serves a 4 GB file from a 512 MB container. How should the response be built? {mid, hot, id=1y5ade}
+Stream bytes from the source into the response through `pipeline`. Bounded buffers keep memory tied to active transfers. Propagate disconnects upstream so an abandoned download releases its file or cursor.
 
-Example: serving a 2 GB file. `fs.readFile` loads 2 GB into RAM; a stream uses a few KB at a time.
+#### Practice task
+Run the export with a fast reader and a slow reader. Which two measurements would you compare?
 
-```js
-const { pipeline } = require('stream/promises');
-const zlib = require('zlib');
-await pipeline(
-  fs.createReadStream('big.log'),
-  zlib.createGzip(),
-  fs.createWriteStream('big.log.gz')
-);
-```
+> [!check] Time increases for the slow reader, while buffered memory should stay bounded for a fixed number of downloads.
 
-Use cases: file upload/download, CSV export of millions of rows, video, proxying responses.
+### A socket's `write()` returns false. Should the producer resend the chunk? {senior, id=1che3t}
+**The chunk was accepted.** False means the writable buffer has reached its threshold. Pause before producing another chunk and resume on `drain`, or let a stream pipeline handle backpressure.
 
-### What is backpressure? {senior}
-When the writable side is **slower** than the readable side, data piles up in memory. Backpressure is the signal to pause: `writable.write()` returns `false`, and you wait for the `'drain'` event.
+#### Practice task
+Chunks A and B are accepted, and B returns false. List the first chunk to send after drain.
 
-==`pipe()` and `pipeline()` handle backpressure automatically.== `pipeline` also destroys all streams and forwards the error if any of them fails, which plain `.pipe()` does not.
+> [!check] Send C. Resending B duplicates data, and continuing immediately lets buffered data grow.
 
-### What is a Buffer? {basic}
-A fixed-size chunk of **raw binary memory** outside the V8 heap, used for files, network packets and images.
+### An uploaded café menu gains a broken character at a chunk boundary. Why? {basic, id=4zb0a7}
+A Buffer contains bytes. A UTF-8 character can span two chunks, and decoding each independently can insert replacement characters. Use a streaming decoder or keep binary uploads as bytes throughout.
 
-```js
-const b = Buffer.from('hello', 'utf8');
-b.toString('base64'); // aGVsbG8=
-```
+#### Practice task
+Split the two UTF-8 bytes of é across buffers. Predict a streaming decoder's output when it receives both.
+
+> [!check] It waits for the second byte and emits one é. Flush the decoder at the end to handle any incomplete final sequence.
 
 ## Scaling & Processes
 
-### Cluster module vs worker_threads vs child_process {senior, hot}
-| | Use for | Memory |
-|---|---|---|
-| `cluster` | Run **one process per CPU core** sharing a port; scale an HTTP server | Separate memory per process |
-| `worker_threads` | **CPU-heavy** tasks inside one process (image resize, hashing, parsing) | Can share memory (`SharedArrayBuffer`) |
-| `child_process` | Run **another program** (ffmpeg, python script) | Separate process |
+### A service generates PDFs and also invokes a vendor executable. Which work belongs in which process? {senior, hot, id=auqll1}
+Use a bounded worker-thread pool for CPU-heavy JavaScript layout. Run the vendor executable in a child process with input and time limits. Multiple web processes can spread incoming requests but still need enough CPU left for rendering.
 
-In production most teams use **PM2 cluster mode** or simply run multiple containers behind a load balancer (Kubernetes).
+#### Practice task
+Given two cores, explain why eight render workers could make checkout slower.
 
-```bash
-pm2 start server.js -i max   # one instance per core
-```
+> [!check] The workers compete with checkout for CPU. Compare checkout latency and render backlog with a smaller cap.
 
-### How do you make a Node app handle more traffic? {senior, hot}
-1. **Don't block the loop**: profile, move CPU work out.
-2. **Use all cores**: cluster / PM2 / multiple containers.
-3. **Horizontal scaling** behind a load balancer; keep the app **stateless** (sessions in Redis, files in S3).
-4. **Caching**: Redis for hot reads, HTTP caching, CDN for static files.
-5. **Database**: indexes, connection pooling, read replicas, avoid N+1.
-6. **Async jobs**: emails, PDFs, webhooks go to a queue.
-7. **Compression & keep-alive**, and reverse proxy (Nginx) for TLS and static files.
+### Adding Node replicas made the database slower. What limit did the scale-out cross? {senior, hot, id=bp4nk6}
+Each replica can open its own connection pool. Multiply pool size by replica count, reserve capacity for other clients, then size the pools and bound queued requests. Check query time as well as pool wait.
 
-> [!say] "First I measure: APM, event loop lag, slow queries. Then I fix the bottleneck, and only then scale out horizontally with a stateless design."
+#### Practice task
+A database allows 100 connections and 20 are reserved. How many can each of eight equal replicas use?
 
-### How do you do a graceful shutdown? {senior}
-On `SIGTERM` (sent by Kubernetes/PM2/Docker): stop accepting new connections, finish in-flight requests, close DB and Redis, then exit.
+> [!check] At most ten each within that budget. Leave room for overlapping replicas during a rollout.
 
-```js
-process.on('SIGTERM', () => {
-  server.close(async () => {
-    await db.end();
-    await redis.quit();
-    process.exit(0);
-  });
-  setTimeout(() => process.exit(1), 10_000).unref(); // force after 10s
-});
-```
+### A rollout interrupts uploads halfway through. How do you drain an instance? {senior, id=qc7e9n}
+On shutdown, mark it unready, stop accepting new work and let active requests finish within a deadline. Close dependencies after the handlers finish. A resumable upload can recover when an upload outlasts the deadline.
+
+#### Practice task
+Draw a 15-second deadline against uploads with 3 and 30 seconds remaining.
+
+> [!check] The short upload can finish. The long one needs a recoverable interruption and a saved offset or a clean retry.
 
 ## Express & APIs
 
-### What is middleware in Express? {basic, hot}
-A function `(req, res, next)` that runs in the request pipeline. It can **change req/res, end the response, or call `next()`** to pass control on. Order matters: they run in the order you `app.use()` them.
+### An Express route sees an empty JSON body. Where does middleware order matter? {basic, hot, id=12ih3g}
+Express visits matching middleware in registration order. Register the JSON parser before routes that read parsed bodies, and verify the request content type. A webhook needing signed raw bytes may require its own earlier parser.
 
-Types: application-level, router-level, built-in (`express.json()`), third-party (`cors`, `helmet`), and **error-handling** middleware.
+#### Practice task
+Order a raw-body webhook route, the general JSON parser and an ordinary JSON route.
 
-```js
-app.use(express.json());
-app.use((req, res, next) => { req.start = Date.now(); next(); });
-app.use('/api', authMiddleware, apiRouter);
-app.use((err, req, res, next) => {        // 4 args = error handler
-  console.error(err);
-  res.status(err.status || 500).json({ message: 'Something went wrong' });
-});
-```
+> [!check] Mount the webhook with its raw parser first, then the general parser, then the ordinary route.
 
-### How do you handle errors in async Express routes? {mid, hot}
-In Express 4 a rejected promise inside a route is **not caught**; you must pass it to `next(err)`. Express 5 handles returned rejected promises automatically.
+### A database promise rejects in an async Express route. How do you get one error response? {mid, hot, id=1521in}
+Check the Express major version. Express 5 forwards rejected promises returned by handlers. In Express 4, catch the rejection and call `next(err)`. Put error middleware after routes and delegate if headers were already sent.
 
-```js
-const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+#### Practice task
+Stub the database to reject before the response starts. Name two assertions for the route test.
 
-app.get('/users/:id', asyncHandler(async (req, res) => {
-  const user = await User.findById(req.params.id);
-  if (!user) throw new NotFoundError('User not found');
-  res.json(user);
-}));
-```
+> [!check] Expect one error response with the intended status and no internal stack trace in the body.
 
-Use custom error classes (`AppError` with `statusCode`) and one central error handler that hides internals in production.
+### A user has a valid JWT but their account was disabled five minutes ago. What should the API do? {mid, hot, id=1738hf}
+Verify the signature and expected claims, then apply the account-state policy. A self-contained access token can remain valid until expiry. For immediate disablement, consult revocation or account state on sensitive requests.
 
-### How do you implement JWT authentication? {mid, hot}
-1. Login: verify password (`bcrypt.compare`), sign a **short-lived access token** (15 min) and a **long-lived refresh token** (7–30 days).
-2. Client sends `Authorization: Bearer <token>`.
-3. Middleware verifies signature and expiry, attaches `req.user`.
-4. Refresh endpoint issues a new access token; **rotate** refresh tokens and store them hashed in DB so you can revoke them.
+#### Practice task
+An access token lasts 15 minutes and the account is disabled after two. Bound the stale-access window without a state check.
 
-```js
-function auth(req, res, next) {
-  const token = req.headers.authorization?.split(' ')[1];
-  try {
-    req.user = jwt.verify(token, process.env.JWT_SECRET);
-    next();
-  } catch {
-    res.status(401).json({ message: 'Invalid or expired token' });
-  }
-}
-```
+> [!check] Up to roughly 13 more minutes, plus any configured clock tolerance.
 
-> [!warn] JWTs can't be revoked before expiry by default. Keep them short-lived, store refresh tokens in an **httpOnly, Secure, SameSite cookie**, and keep a denylist for logout if needed.
+### A per-process rate limit allows 100 requests. Why did a client get 300 through three replicas? {mid, id=1ktq05}
+Each process kept a separate counter. Enforce the client quota at a shared gateway or use a shared store with atomic updates and expiry. Pick the key carefully because an IP may represent an entire office.
 
-### How do you implement rate limiting? {mid}
-Limit requests per IP/user per time window to stop abuse and brute force. Algorithms: **fixed window, sliding window, token bucket**.
+#### Practice task
+Send 40 requests to each of three replicas in one fixed window. How many should a shared limit of 100 admit?
 
-For multiple servers the counter must be shared, so use **Redis** (`rate-limit-redis` or a Lua script with `INCR` + `EXPIRE`). Return **429 Too Many Requests** with a `Retry-After` header. Stricter limits on `/login` and `/otp`.
+> [!check] The first 100 across the group pass and the remaining 20 receive a limit response.
 
-### Node.js security best practices {mid, hot}
-- Validate all input (`zod`, `joi`); use **parameterized queries / ORM** to stop SQL/NoSQL injection.
-- `helmet` for security headers, strict **CORS** allowlist.
-- Hash passwords with **bcrypt/argon2**, never plain or MD5.
-- Secrets in env vars / secret manager, never in git.
-- Rate limiting, account lockout on login.
-- `npm audit`, Dependabot, lock file committed.
-- Limit body size (`express.json({ limit: '100kb' })`) and avoid ReDoS regexes.
-- Don't leak stack traces in production responses.
+### A customer can download an invoice by ID. What checks belong in the handler? {mid, hot, id=hsyzga}
+Authenticate the caller and fetch the invoice within their authorized account scope. Validate the ID and keep private billing fields out of logs. A valid identifier tells the handler which record the caller wants.
+
+#### Practice task
+Write an authorization test with account A, account B and an invoice owned by B.
+
+> [!check] A can retrieve its own invoice. An authenticated request by A for B's invoice returns no invoice data.
 
 ## Debugging & Production
 
-### How do you find a memory leak in Node? {senior, hot}
-**Symptoms:** memory (RSS / heap used) climbs steadily, GC pauses grow, then the process crashes with "heap out of memory".
+### Heap usage climbs after every export. How would you separate a leak from normal allocation? {senior, hot, id=l7je53}
+Compare the heap after similar work has ended and garbage collection has run. Inspect retained objects and their paths to long-lived roots in a controlled replica. Also track external Buffer memory if RSS grows faster than the heap.
 
-**Common causes:** global caches/maps that never evict, event listeners added per request and never removed, closures holding big objects, timers not cleared, unbounded arrays/queues.
+#### Practice task
+After three equal batches, post-GC heap is 80, 110 and 140 MB. Which object sample would you inspect?
 
-**Steps:**
-1. Confirm with metrics (`process.memoryUsage()`, APM).
-2. Take **heap snapshots** at intervals (`node --inspect` + Chrome DevTools, or `heapdump`) and **compare** them; look at what grows and its retainers.
-3. Fix, e.g. use an **LRU cache with max size/TTL**, remove listeners, use `WeakMap`.
+> [!check] Look for objects from completed batches still held by a cache, listener or request registry and identify the retaining reference.
 
-> [!say] "I take two or three heap snapshots under load, compare them, and follow the retainer chain of the objects that keep growing."
+### An uncaught exception escapes a request. Should the process keep accepting orders? {mid, id=h6q7t4}
+Treat an uncaught exception as a fatal process failure. Record minimal diagnostics, stop taking work and exit under supervision. Handle routine rejected promises at their ownership boundary so ordinary failures have a defined response.
 
-### `unhandledRejection` and `uncaughtException`: what should you do? {mid}
-Log the error with context, flush logs, then **exit with a non-zero code** and let PM2/Kubernetes restart the process. After an uncaught exception the app is in an **unknown state**, so continuing is unsafe.
+#### Practice task
+A crash occurs after an order commits but before the reply. What must survive restart for retry to work?
 
-```js
-process.on('unhandledRejection', (reason) => { logger.fatal(reason); process.exit(1); });
-process.on('uncaughtException', (err) => { logger.fatal(err); process.exit(1); });
-```
+> [!check] The order and its request key must be durably associated. A retry can return the committed outcome.
 
-### How do you structure a production Node.js project? {mid}
-Layered structure keeps logic testable:
+### Both an HTTP route and a queue worker create orders. Where should the stock rule live? {mid, id=18l1as}
+Put the stock check and order write in one application operation with a transaction boundary. The route translates HTTP input and the worker translates its message. Both call the same operation and handle its result.
 
-- `routes/`: URL to controller mapping
-- `controllers/`: read the request, call a service, send the response
-- `services/`: business logic
-- `repositories/` or `models/`: DB access
-- `middlewares/`, `validators/`, `config/`, `utils/`, `jobs/`
-- Central error handler, structured logger (pino/winston), config from env, health check endpoint (`/health`).
+#### Practice task
+Sketch both entry points for an out-of-stock cart. What behavior should be identical?
+
+> [!check] Neither path creates an order or decrements stock. Only the transport-specific response or job outcome differs.

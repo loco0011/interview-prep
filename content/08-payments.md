@@ -3,184 +3,154 @@ id: payments
 title: Payment Gateway
 short: Payments
 color: #8b5cf6
-blurb: Razorpay, Stripe, PayU and Cashfree integration flows, signature verification, webhooks, idempotency, refunds, reconciliation, subscriptions and the failure scenarios interviewers love.
+blurb: Trace a payment through timeouts, duplicate webhooks, partial refunds and settlement.
 ---
 
 ## Cheatsheet
-- Flow: ==create order on server → open checkout on client → verify signature on server → confirm via webhook==.
-- **Never trust the frontend** for amount or success. The amount comes from your DB; success comes from a verified signature or webhook.
-- Verify signatures with **HMAC-SHA256** and a **timing-safe compare**.
-- Webhooks: verify signature on the **raw body**, return **2xx fast**, process in a queue, handle **duplicates and out-of-order** events.
-- **Idempotency**: unique key per payment attempt + DB unique constraint → no double charges, no double fulfilment.
-- Store money as **integers in the smallest unit** (paise/cents), never floats.
-- Payment states: `created → pending → authorized → captured → refunded / failed`. Use a state machine.
-- **Reconciliation** job compares your DB with the gateway's records daily and fixes "pending" orders.
-- PCI DSS: don't store card numbers; use hosted checkout / tokenization so card data never touches your server.
+- A timeout leaves the payment outcome unknown. Look up the original attempt.
+- Acknowledge a webhook after its contents are durably recorded.
+- A pending refund already consumes part of the refundable balance.
 
 ## Integration Flow
 
-### Explain the end-to-end payment flow (Razorpay / Stripe). {mid, hot}
-1. User clicks **Pay**. Frontend calls your backend `POST /orders`.
-2. Backend calculates the amount **from the DB** (cart, coupon, tax), creates an order in your DB (`status = created`), then creates an **order / PaymentIntent** at the gateway and stores its ID.
-3. Backend returns the gateway order ID / client secret to the frontend.
-4. Frontend opens the **gateway checkout** (Razorpay Checkout / Stripe Elements). Card, UPI or netbanking data goes **directly to the gateway**.
-5. On success the gateway returns `payment_id`, `order_id`, `signature` to the frontend, which sends them to your backend.
-6. Backend **verifies the signature** with the secret key, marks the order `paid` (idempotently).
-7. Gateway also sends a **webhook** (`payment.captured`). Your server verifies it and updates the order if not already done. ==The webhook is the source of truth== because the user may close the browser before step 5.
-8. Fulfil the order (email, inventory, invoice) in a queued job.
+### A buyer pays, closes checkout and never sees your confirmation page. How does the order finish? {mid, hot, id=13hks2}
+Price the cart on the server and associate a gateway attempt with the local order. A verified gateway event or server-side lookup confirms amount, currency and capture status. Record payment and enqueue fulfillment durably so the browser can disappear.
 
-> [!say] "The client only starts the payment. The amount is decided on the server, success is decided by signature verification and the webhook, and fulfilment is idempotent."
+#### Practice task
+Trace an order from pending to shipped with no browser callback. Which two durable records authorize shipment?
 
-### How do you verify the Razorpay payment signature? {mid, hot}
-Razorpay signs `order_id + "|" + payment_id` with your **key secret** using HMAC-SHA256.
+> [!check] A confirmed matching payment and a fulfillment operation tied uniquely to the order let a worker ship once.
 
-```js
-const crypto = require('crypto');
+### Razorpay Checkout returns a payment ID and signature. Which order ID belongs in verification? {mid, hot, id=1bvk65}
+Load the gateway order ID saved by your server. Use the SDK to verify the checkout signature over that order ID and the returned payment ID with the API secret. Check ownership, amount, currency and capture status before fulfillment. [Razorpay checkout verification](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/)
 
-function verifyPayment({ razorpay_order_id, razorpay_payment_id, razorpay_signature }) {
-  const expected = crypto
-    .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-    .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-    .digest('hex');
-  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(razorpay_signature));
-}
-```
+#### Practice task
+The signature validates, but the payment is only authorized. What should happen to the order?
 
-```php
-$expected = hash_hmac('sha256', $orderId . '|' . $paymentId, config('services.razorpay.secret'));
-if (! hash_equals($expected, $signature)) abort(400, 'Invalid signature');
-```
+> [!check] Record the authorization and wait for confirmed capture under the order's capture policy. Keep fulfillment pending.
 
-> [!warn] Use `timingSafeEqual` / `hash_equals`, not `===`, to avoid timing attacks. Also check that the `order_id` belongs to **this user's** order in your DB. Check lengths before `timingSafeEqual` because it throws if buffers differ in length.
+### The cart total changes while checkout is open. Which price should the server charge? {basic, hot, id=358nir}
+Establish a server-side quote with currency, amount and an expiry policy. Create the payment attempt for that quote. If it expires or must change, show the new total and obtain confirmation before opening a new attempt.
 
-### Why must the amount never come from the frontend? {basic, hot}
-Anyone can change a request in DevTools or Postman. If your API accepts `amount: 1` from the client, a ₹50,000 order gets paid with ₹1.
+#### Practice task
+A customer approves 1,200 cents and a callback identifies a capture of 1,000. Decide the fulfillment state.
 
-==Always compute the amount on the server from the DB==, create the gateway order with it, and after payment **compare the captured amount and currency** with your order before marking it paid.
+> [!check] Record the discrepancy and hold fulfillment for resolution. A successful capture alone does not satisfy the quoted order.
 
-### Stripe PaymentIntent flow and 3D Secure / SCA {mid}
-1. Server creates a **PaymentIntent** with amount and currency → returns `client_secret`.
-2. Client confirms it with Stripe.js / Elements (`stripe.confirmPayment`).
-3. If the bank needs **3D Secure** (SCA, required in EU and for many Indian cards as OTP), Stripe handles the challenge; status becomes `requires_action` then `succeeded`.
-4. Server listens to `payment_intent.succeeded` / `payment_intent.payment_failed` **webhooks**.
+### A Stripe PaymentIntent requires customer action. Should a retry create another intent? {mid, id=1r39ka}
+Save the intent ID against the checkout and continue the same eligible attempt through authentication. Let the client handle the required action. Confirm the authoritative outcome on the server before delivering the purchase.
 
-Statuses: `requires_payment_method → requires_confirmation → requires_action → processing → succeeded / canceled`.
+#### Practice task
+The buyer refreshes during authentication. What two things should your server recover before showing the next step?
 
-### Authorize vs capture; when do you use manual capture? {mid}
-- **Authorization**: the bank **blocks** the money on the card.
-- **Capture**: you actually **take** the money.
+> [!check] The original order and its PaymentIntent status. Resume, show pending or show paid according to that status.
 
-Auto-capture is normal for e-commerce. Use **manual capture** when the final amount or availability is only known later: hotel bookings, cab rides, marketplaces checking stock. Uncaptured authorizations **expire** (Razorpay auto-refunds after a few days; Stripe after ~7 days).
+### A hotel wants to reserve funds at check-in and bill the final stay later. What can expire? {mid, id=fi3l5k}
+Authorization reserves available funds for a limited period. Capture collects against a valid authorization. Check the provider's actual capture deadline and permitted amount, and release unused holds according to the payment flow.
+
+#### Practice task
+The guest checks out after the authorization deadline. Which assumption must your billing workflow avoid?
+
+> [!check] It cannot assume the old hold can still be captured. Confirm status and arrange a new authorized payment when required.
 
 ## Webhooks
 
-### How do you handle webhooks reliably? {senior, hot}
-1. **Verify the signature** using the webhook secret and the **raw request body** (not the parsed JSON, which changes formatting).
-2. **Return 200 quickly** (within a few seconds) and push the work to a **queue**; otherwise the gateway times out and retries.
-3. **Store the event ID** with a unique constraint; skip events already processed (gateways retry and can send duplicates).
-4. Handle **out-of-order** events: check the current state before changing it (don't move `refunded` back to `captured`).
-5. Make the processing **idempotent** and retry on failure; alert on repeated failures.
-6. Run a **reconciliation** job in case a webhook never arrives.
+### A webhook worker crashes after acknowledging a delivery. How do you avoid losing the payment update? {senior, hot, id=1x4j60}
+Verify the signature against the raw request body, then durably store the event or queue it before returning success. A worker can retry from that record. Give each shipment a unique order reference so processing the event twice still ships one parcel. [Stripe webhook delivery](https://docs.stripe.com/webhooks)
 
-```js
-app.post('/webhooks/razorpay', express.raw({ type: 'application/json' }), async (req, res) => {
-  const sig = req.headers['x-razorpay-signature'];
-  const expected = crypto.createHmac('sha256', process.env.RZP_WEBHOOK_SECRET).update(req.body).digest('hex');
-  if (sig !== expected) return res.status(400).end();   // use timingSafeEqual in production
-  const event = JSON.parse(req.body);
-  const inserted = await WebhookEvent.insertIgnore({ id: req.headers['x-razorpay-event-id'], type: event.event });
-  if (inserted) await queue.add('payment-event', event);
-  res.status(200).end();
-});
-```
+#### Practice task
+A worker commits a paid transition and crashes before acknowledging its queue job. Predict the result on redelivery.
 
-### Webhook vs redirect/callback: which is the source of truth? {mid, hot}
-The **webhook**. The frontend callback can be lost: the user closes the tab, network drops, the app crashes, or someone fakes the request. The webhook is sent **server to server, signed, and retried** by the gateway.
+> [!check] The job finds the committed transition. A unique fulfillment operation prevents a second shipment.
 
-Use the frontend callback for **fast UX** (show "Payment successful" immediately after verifying the signature), and the webhook to **guarantee** the final state.
+### The browser redirect says success while the webhook is delayed. What should the customer see? {mid, hot, id=1a3n9i}
+Show the order's server-recorded status. If confirmation is missing, display processing and retrieve the payment status server-side or await the verified event. Keep the same order reference visible.
+
+#### Practice task
+Close the browser after payment and reopen the order in another tab. Where should both pages read the state?
+
+> [!check] Both read the same server-side order, which converges after verified confirmation even if no browser returns.
 
 ## Reliability & Money
 
-### What is idempotency and how do you prevent double charges? {senior, hot}
-An operation is **idempotent** if running it many times has the same effect as once.
+### A capture request times out. How do you retry without charging twice? {senior, hot, id=mmelpe}
+Persist a key for the logical attempt before calling the provider. Retry the same operation with the same key and parameters within the provider's supported window. For an unknown outcome, retrieve or reconcile the original attempt before starting another.
 
-Double payments happen from double clicks, retries after timeouts, duplicate webhooks, or a user paying in two tabs.
+#### Practice task
+The provider captured, but your response was lost. Compare using the saved key with issuing a fresh attempt.
 
-**Prevention:**
-- Frontend: disable the Pay button after the first click.
-- Create **one gateway order per checkout attempt** and reuse it if the user retries.
-- Send an **Idempotency-Key** header to APIs that support it (Stripe) so a retry returns the original result.
-- In your API: accept an `Idempotency-Key` from the client, store it with the response, and return the stored response for repeats.
-- Database: **unique constraint** on `gateway_payment_id`; update with a condition (`UPDATE orders SET status='paid' WHERE id=? AND status='created'`) and fulfil only if a row changed.
-- If money was captured twice, **auto-refund** the duplicate.
+> [!check] A supported replay with the saved key recovers the prior result. A new attempt can charge again.
 
-### Why store money as integers? {basic, hot}
-Floating point can't represent decimals exactly: `0.1 + 0.2 = 0.30000000000000004`. Rounding errors add up in totals, taxes and refunds.
+### Your checkout supports yen and dollars. How do you represent 125 of each? {basic, hot, id=tpkf52}
+Store the currency alongside an integer amount in its supported minor unit. Use currency-specific precision for conversion and explicit rounding for splits or tax. Never assume every amount uses two decimal places.
 
-==Store amounts in the smallest unit as integers== (₹499.50 → `49950` paise), which is what Razorpay and Stripe expect. In SQL use `BIGINT` (or `DECIMAL(12,2)` if needed); always store the **currency** too.
+#### Practice task
+Encode USD 125 and JPY 125, then split 100 cents equally among three recipients without losing money.
 
-### How do you design the payments database tables? {senior}
-- `orders`: id, user_id, amount, currency, status, created_at.
-- `payments`: id, order_id, gateway, gateway_order_id, **gateway_payment_id (unique)**, amount, status, method, failure_reason, raw_response (JSON), timestamps.
-- `refunds`: id, payment_id, gateway_refund_id (unique), amount, status, reason.
-- `webhook_events`: **event_id (unique)**, type, payload, processed_at, attempts.
-- `payment_status_history` or an audit log for every state change.
+> [!check] Store 12500 USD minor units and 125 JPY minor units. A documented remainder rule can allocate 34, 33 and 33 cents.
 
-One order can have **many payment attempts** (first failed, second succeeded). Never delete payment rows; they are financial records.
+### One order has a failed attempt, a successful capture and two partial refunds. How would you store that history? {senior, id=63v8xq}
+Separate orders, payment attempts and refunds. Link each refund to its capture, preserve independent provider IDs and amounts, and enforce unique external operation keys. Derive the remaining refundable amount from confirmed and reserved refund activity.
 
-### How do refunds work, including partial refunds? {mid}
-- Call the gateway refund API with the `payment_id` and amount (full or **partial**); store the refund with status `pending`.
-- Refunds are **asynchronous**: final status comes via webhook (`refund.processed` / `refund.failed`). It takes 5–7 working days to reach the customer's bank.
-- Validate: total refunded ≤ captured amount; use an idempotency key so a retried refund doesn't refund twice.
-- Update order status (`partially_refunded`, `refunded`) and inventory.
+#### Practice task
+Draw the records for a 1,000-cent capture and completed refunds of 200 and 300.
 
-### What is payment reconciliation? {senior, hot}
-A scheduled job that **compares your records with the gateway's** (via API or settlement reports) and fixes differences:
+> [!check] One captured attempt links to two refund rows. The failed attempt remains in history and 500 cents remain refundable.
 
-- Order `pending` in your DB but `captured` at gateway → mark paid and fulfil (missed webhook).
-- `captured` at gateway but no matching order → investigate / refund.
-- Amount mismatches, missing refunds.
-- **Settlement reconciliation**: check that money settled to your bank account matches captured payments minus fees and refunds.
+### Two agents each request a 700-cent refund on a 1,000-cent capture. Where do you stop the second one? {mid, id=1t3akz}
+Atomically reserve refundable balance before contacting the gateway. Track pending refunds as well as completed ones. Use a stable provider key per refund and release a reservation only after a confirmed failure.
 
-```text
-Every 15 min: find orders pending > 15 min → fetch status from gateway → update
-Daily: download settlement report → match each line → flag mismatches
-```
+#### Practice task
+The first refund is pending when the second arrives. Compute what the second agent can still request.
+
+> [!check] At most 300 cents. A timeout on the first request keeps its 700 reserved until reconciliation.
+
+### A settlement deposit is smaller than yesterday's captured sales. How do you reconcile it? {senior, hot, id=fw3xfp}
+Match provider transaction references, currencies and settlement batches. Account for fees, refunds, disputes and timing before treating the difference as lost revenue. Persist unexplained differences for investigation.
+
+#### Practice task
+A batch has 10,000 cents captured, 300 in fees and a 1,000-cent refund, all settled together. What deposit balances it?
+
+> [!check] 8,700 cents, assuming no other adjustments. A different total needs a reference-level explanation.
 
 ## Scenarios
 
-### The user was charged but the order shows "failed". What happened and how do you fix it? {senior, hot}
-**Likely causes:**
-- User closed the browser / network dropped **after** paying but **before** the frontend called your verify API.
-- Your verify API timed out or threw an error.
-- Webhook not configured, signature check failing, or webhook endpoint returned 500.
-- UPI / netbanking payments that complete **late** (pending for minutes).
+### Support sees a bank debit, but the order says failed. What do you do before asking the buyer to pay again? {senior, hot, id=v6h1zy}
+Recover the gateway attempt ID and verify the authoritative state. A bank entry may be a hold, or capture may have succeeded after a local timeout. Correct the local state idempotently and make fulfillment or refund follow the confirmed outcome.
 
-**Fix:**
-1. Make the **webhook the source of truth** and process it idempotently.
-2. Add a **reconciliation job** that polls the gateway for orders stuck in `pending`.
-3. If the order can't be fulfilled (stock gone), **auto-refund**.
-4. Show the user "Payment processing" instead of "Failed" while the status is unknown.
-5. Alert when the count of mismatched orders goes up.
+#### Practice task
+An old failure event arrives after a verified capture for the same attempt. What should your state machine do?
 
-### How do you implement subscriptions / recurring payments? {senior}
-- Create a **plan** at the gateway and a **subscription** for the customer (Razorpay Subscriptions / Stripe Billing). For UPI AutoPay or card e-mandates, the customer approves a **mandate** once.
-- The gateway charges on each cycle and sends webhooks: `subscription.charged`, `invoice.paid`, `payment_failed`, `subscription.halted`/`cancelled`.
-- Your app extends access **only on the webhook**, keeps `current_period_end`, handles **dunning** (retry failed charges, email the user, grace period), upgrades/downgrades with **proration**, and cancellation at period end.
+> [!check] Preserve the captured state, record the conflicting event and verify provider history if needed. Avoid recharging.
 
-### How would you support multiple payment gateways? {senior}
-Use the **strategy / adapter pattern**: one `PaymentGateway` interface (`createOrder`, `verify`, `refund`, `parseWebhook`), one class per provider, chosen by config, country, or availability.
+### A renewal event is delivered twice. How do you avoid granting two extra months? {senior, id=yhb1cm}
+Tie entitlement to the invoice and its covered billing period. Record a verified paid invoice once and set access through that period's end. Define how failed renewal, grace and cancellation affect access.
 
-Benefits: switch gateways without touching business logic, **fail over** to a second gateway if one is down, route by lowest fees or best success rate. Store `gateway` on every payment record.
+#### Practice task
+The same paid invoice for June arrives on June 1 and June 3. Predict the entitlement end after each delivery.
 
-### What is PCI DSS and how does it affect your code? {mid}
-**PCI DSS** is the security standard for handling card data. If raw card numbers touch your servers you need heavy compliance (SAQ D).
+> [!check] Both deliveries produce the same end of the June billing period.
 
-Use **hosted checkout, iframes or SDK tokenization** (Razorpay Checkout, Stripe Elements) so card data goes straight to the gateway; you get a **token** instead (SAQ A). Never log card numbers or CVV. In India, RBI rules also require **card-on-file tokenization**; merchants can't store card numbers.
+### Gateway A times out during payment. When is it safe to send the buyer to gateway B? {senior, id=yeza12}
+A timeout leaves A's result unknown. Keep the original attempt under reconciliation. Switch only after a definitive failure or cancellation that rules out a later capture, with a clearly authorized new attempt.
 
-### How do you test payment integrations? {mid}
-- Use the gateway's **test mode** keys and test cards / UPI IDs for success, failure and 3DS.
-- Test webhooks locally with **ngrok** or the **Stripe CLI** (`stripe listen --forward-to localhost:3000/webhooks`).
-- Unit test signature verification and the status state machine.
-- Test failure paths: duplicate webhook, webhook before callback, timeout, partial refund, currency mismatch.
-- Mock the gateway in automated tests (`Http::fake()`, nock).
+#### Practice task
+A later webhook confirms capture at A while the fallback screen is open. What must B's checkout creation check?
+
+> [!check] Re-read authoritative local order and attempt state before starting a new payment. A captured order no longer needs fallback.
+
+### A support engineer wants full payment payloads in logs. What should you retain for troubleshooting? {mid, id=1xqtoa}
+Use hosted card collection or tokenization and keep only the permitted references needed to trace the payment. Allowlist log fields such as order ID, provider request ID and outcome. Confirm the integration's PCI scope with the responsible compliance team.
+
+#### Practice task
+Build a support log for a declined test payment. Which fields let someone find it without recording card details?
+
+> [!check] The local attempt ID, provider reference, timestamp and sanitized decline category are sufficient for correlation.
+
+### The happy-path sandbox test passes. Which payment failure would you test before release? {mid, id=1irkvx}
+Test a lost response after a successful capture, duplicate delivery and events arriving out of order. Assert the durable order state and count real business effects such as fulfillment records.
+
+#### Practice task
+Deliver a pending event, a capture, the same capture again and a late pending event. Write the expected final counts.
+
+> [!check] One captured payment and one fulfillment operation. The late pending event cannot move the payment backward.

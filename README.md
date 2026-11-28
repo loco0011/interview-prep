@@ -31,11 +31,13 @@ dist/index.html   the site (deploy this)
 Open the topic file in `content/` and add a question under any `## Section`:
 
 ```md
-### Your question here? {mid, hot}
-Answer in Markdown.
+### The customer retries a timed-out export request. What should the server return? {mid}
+Save a request key with the export job. A retry with the same key and parameters returns the job already in progress.
 
-- bullets, **bold**, `code`
-- ==yellow highlight== for the line you must remember
+#### Practice task
+The server commits job 42 and loses the connection before replying. Trace the second request and count the jobs.
+
+> [!check] The second request finds job 42. One job exists and the client can poll its status.
 ```
 
 Tags in `{ }` at the end of the question line:
@@ -44,6 +46,9 @@ Tags in `{ }` at the end of the question line:
 |---|---|
 | `basic` / `mid` / `senior` | Level (default `mid`) |
 | `hot` | Shows the red "Asked often" chip |
+| `id=...` | Stable question ID suffix. Preserve it when editing a title so notes, progress and saved sheets stay attached. |
+
+Start with a short answer someone could say aloud. Make the practice task change one condition or ask for an observable result. Use `[!check]` to hide the answer until the reader opens it. For optional code walkthroughs, use `> [!worked]` and prefix each following line with `>`, including blank lines and code fences.
 
 Callout boxes (start lines with `>`):
 

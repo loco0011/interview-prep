@@ -3,132 +3,136 @@ id: system-design
 title: System Design
 short: System Design
 color: #5f7391
-blurb: REST API design, microservices vs monolith, queues, caching, rate limiters and the classic design rounds (URL shortener, notifications, e-commerce checkout) explained at full-stack level.
+blurb: Design checkout, notifications and chat around retries, scarce resources and recovery.
 ---
 
 ## Cheatsheet
-- Design round structure: ==requirements → estimates → API → data model → high-level diagram → deep dive → bottlenecks and trade-offs==.
-- Ask for **functional** (what it does) and **non-functional** (scale, latency, availability, consistency) requirements first.
-- **CAP**: during a network partition choose Consistency or Availability.
-- Stateless app servers + load balancer + cache + DB (replicas) + queue + CDN covers most designs.
-- Monolith first; split into services when team size or scaling needs justify it.
-- REST: nouns for resources, HTTP verbs for actions, correct status codes, versioning, pagination.
-- Async work and spikes → **message queue**; events between services → **pub/sub**.
-- Always discuss **failure**: retries, timeouts, idempotency, dead-letter queues, monitoring.
+- Give long-running operations a status resource the client can revisit.
+- After a timeout, resolve what happened before starting a second side effect.
+- Pick the authority for a scarce resource before deciding how to scale reads.
 
 ## API Design
 
-### What makes a good REST API? {mid, hot}
-- **Resources as nouns**: `GET /orders`, `GET /orders/42`, `POST /orders`, `PATCH /orders/42`, `DELETE /orders/42`.
-- Nested where natural: `GET /users/7/orders`.
-- Correct **status codes**: 200, 201 Created, 204 No Content, 400 validation, 401 not logged in, 403 forbidden, 404, 409 conflict, 422, 429, 500.
-- **Pagination, filtering, sorting**: `?page=2&limit=20&status=paid&sort=-created_at`.
-- **Versioning**: `/api/v1/...` or a header.
-- Consistent error shape: `{ "error": { "code": "OUT_OF_STOCK", "message": "..." } }`.
-- **Idempotent** `PUT`/`DELETE`; idempotency keys for `POST` payments.
-- Auth (Bearer tokens), rate limiting, HTTPS only, OpenAPI documentation.
+### Exporting invoices takes five minutes. What HTTP contract lets the client disconnect? {mid, hot, id=1rbgug}
+Create an export resource, return 202 with a stable status URL after durable acceptance, and expose progress, failure and the completed download. Authorize both polling and downloading. Document how clients safely retry creation.
 
-### PUT vs PATCH; which HTTP methods are idempotent? {basic, hot}
-- `PUT` **replaces** the whole resource; `PATCH` **updates some fields**.
-- Idempotent (same result if repeated): `GET`, `PUT`, `DELETE`, `HEAD`, `OPTIONS`.
-- **Not idempotent**: `POST` (creates a new resource each time), `PATCH` (can be, depending on the operation, e.g. "increment" is not).
-- Safe (no changes): `GET`, `HEAD`, `OPTIONS`.
+#### Practice task
+A client times out after submitting the request. How does it recover the same export?
 
-### REST vs GraphQL vs gRPC {mid}
-| | REST | GraphQL | gRPC |
-|---|---|---|---|
-| Shape | Fixed endpoints | Client asks for exact fields | Typed RPC methods (protobuf) |
-| Pros | Simple, HTTP caching | No over/under-fetching, one endpoint | Fast, binary, streaming |
-| Cons | Over-fetching, many calls | Caching and N+1 complexity | Not browser-native |
-| Use | Public APIs, most apps | Complex UIs, mobile | Service-to-service |
+> [!check] Retry with the original operation key or look up its client-supplied export ID. The server returns the existing job.
 
-### How do you secure an API? {mid, hot}
-- HTTPS everywhere; authentication (JWT / OAuth2 / Sanctum tokens), **authorization on every endpoint** (check ownership: can user 7 see order 42?).
-- Input validation, parameterized queries, output encoding.
-- Rate limiting and request size limits; CORS allowlist.
-- Don't expose internal IDs or stack traces where it matters; use UUIDs for public IDs if needed.
-- Logging and alerting on suspicious activity; OWASP API Top 10 (broken object-level authorization is #1).
+### A mobile client retries "increase quantity by one" after losing the reply. Does using PATCH make this safe? {basic, hot, id=1qoh98}
+Idempotence depends on the operation. Setting quantity to three can be repeated, while incrementing twice changes the outcome. Use an operation key for increments and a version precondition when an absolute update must detect conflicting edits.
+
+#### Practice task
+Quantity starts at two. Replay set-to-three twice, then separately replay increment-by-one twice without deduplication.
+
+> [!check] The absolute update ends at three. The two increments end at four.
+
+### Your mobile app needs flexible product fields while internal services stream inventory updates. Which APIs fit? {mid, id=7tdmmo}
+A GraphQL schema can let clients request related fields, with query cost and batched data access managed server-side. gRPC streaming fits typed service-to-service updates. REST resources remain a simple option for stable public operations.
+
+#### Practice task
+A product query requests reviews for 100 products. What would you inspect before releasing the GraphQL resolver?
+
+> [!check] Count storage round trips and bound result sizes. Batch related reads to avoid one reviews query per product.
+
+### How do you authorize a bulk download that contains orders from multiple accounts? {mid, hot, id=3crjpu}
+Authenticate the caller and scope every selected record to their authorized accounts. Generate the export from that scoped dataset and protect the resulting object and download URL. Define behavior if access is revoked before download.
+
+#### Practice task
+An export was created yesterday and account access was removed today. How would you enforce immediate revocation?
+
+> [!check] Reauthorize through a controlled download endpoint before serving bytes. Long-lived bearer download links cannot alone enforce immediate revocation.
 
 ## Architecture
 
-### Monolith vs microservices {mid, hot}
-| | Monolith | Microservices |
-|---|---|---|
-| Deploy | One unit | Each service separately |
-| Pros | Simple to build, test, debug; fast early on | Independent scaling and deploys, team autonomy, fault isolation |
-| Cons | Grows tangled; whole app redeploys; scales as one | Network failures, distributed data, complex ops, harder debugging |
+### One tenant queues 100,000 thumbnails and everyone else's previews stall. How would you share worker capacity? {senior}
+Measure queue age per tenant. A single FIFO queue lets a large upload sit ahead of every smaller customer. Schedule work fairly across active tenants and cap each tenant's in-flight jobs. Let idle capacity serve the busy tenant when nobody else is waiting.
 
-> [!say] "I'd start with a well-structured modular monolith and extract services when there's a clear reason: a part with very different scaling needs, or teams blocked on each other."
+#### Practice task
+Eight workers are busy on tenant A when tenant B sends one thumbnail. Jobs take up to ten seconds. Compare draining A's queue first with giving B the next free slot.
 
-### How do microservices communicate? {senior}
-- **Synchronous**: REST/gRPC calls. Simple, but creates coupling and cascading failures; needs timeouts, retries, circuit breakers.
-- **Asynchronous**: events through **Kafka, RabbitMQ, SQS/SNS**. Services stay decoupled and survive downtime of others.
-- **API Gateway** in front for routing, auth and rate limiting.
-- Data: each service owns its DB. Multi-service workflows use the **Saga pattern** (local transactions + compensating actions) instead of distributed transactions; the **outbox pattern** publishes events reliably.
+> [!check] Draining A first can leave B behind thousands of jobs. With fair dispatch, B can start when one current job finishes, within about ten seconds under these assumptions.
 
-### Why use a message queue? Kafka vs RabbitMQ {mid, hot}
-Queues **decouple** producers from consumers, **absorb traffic spikes**, allow **retries**, and let slow work run in the background.
+### An eight-person team wants to split checkout into five services. What evidence would justify the split? {mid, hot, id=1o3k8t}
+Identify a real need for independent delivery, ownership, scaling or fault isolation. First establish module boundaries and measure coupling. A split that turns one transaction into several network calls needs a credible recovery design.
 
-- **RabbitMQ / SQS**: classic task queues; a message is consumed once and removed; routing, priorities, dead-letter queues.
-- **Kafka**: a durable, ordered **log**; many consumer groups can re-read events; very high throughput; great for event streaming and analytics.
+#### Practice task
+Pricing and checkout change together every release and share a transaction. Which boundary would you improve before extracting a service?
 
-Always handle: **at-least-once delivery** (so consumers must be idempotent), **dead-letter queues**, retries with backoff, and monitoring queue length.
+> [!check] Define the pricing contract and clarify transaction ownership within the existing application. Reassess when independent operation has measurable value.
 
-### What is the CAP theorem? {mid}
-In a distributed system, during a **network Partition** you must choose between **Consistency** (every read sees the latest write) and **Availability** (every request gets a response).
-- **CP**: banking balances, inventory counts: refuse requests rather than be wrong.
-- **AP**: social feeds, likes, product views: always respond, eventually consistent.
+### Payment succeeds but the inventory service times out. How can two services reach a recoverable order state? {senior, id=1wd5xp}
+Persist the order workflow and each step's outcome. Use stable operation IDs, query uncertain outcomes and retry safe steps. If reservation ultimately fails, compensate according to policy, such as refunding a captured payment.
 
-### What is a load balancer and what algorithms does it use? {basic}
-A load balancer spreads requests across servers and removes unhealthy ones using **health checks**.
-- Algorithms: **round robin**, least connections, IP hash (sticky), weighted.
-- L4 (TCP) vs L7 (HTTP: route by path/host, TLS termination).
-- Examples: Nginx, HAProxy, AWS ALB/NLB, Cloudflare.
+#### Practice task
+Inventory timed out after possibly reserving stock. Which operation comes before refunding or issuing a second reservation?
+
+> [!check] Look up or safely replay the original reservation using its ID. Choose the next step from the verified state.
+
+### Fraud and analytics teams both need to replay last week's order events. Which queue behavior matters? {mid, hot, id=m1bfu5}
+A retained event log with independent consumer positions lets each team replay history. A work queue fits jobs one worker should claim and acknowledge. Size retention for the replay window and make consumers tolerate repeated delivery.
+
+#### Practice task
+Analytics rewinds its offset by a day. Should fulfillment send yesterday's parcels again?
+
+> [!check] Independent consumer positions leave fulfillment unchanged. Its own processing should also guard against repeated shipment.
+
+### Two regions lose contact while both sell the same last seat. What choice does CAP force here? {mid, id=ymrqe5}
+During the partition, a globally consistent claim needs coordination or preallocated ownership. Route the seat to one authority and reject or defer sales that cannot reach it. Accepting conflicting claims requires a business policy to resolve them later.
+
+#### Practice task
+Region A owns seat 8 and region B cannot reach A. Which region can confirm a sale under the single-owner design?
+
+> [!check] Only A can confirm while it retains valid ownership. B may queue interest with no promise of a seat.
+
+### A few long-lived connections overload one server despite round-robin balancing. Which signal would you use? {basic, id=1wb18x}
+Round robin distributes arrivals without accounting for duration. Least connections can better spread long-lived sessions, while weighted capacity helps mixed instance sizes. Existing sockets still need graceful drain and reconnect handling.
+
+#### Practice task
+A holds 90 active sessions and B holds 10 of similar cost. Which receives the next connection with least connections?
+
+> [!check] B, assuming equal weights and both servers healthy.
 
 ## Design Problems
 
-### Design a URL shortener. {mid, hot}
-**Requirements**: create short link, redirect fast, optional expiry and analytics. Reads ≫ writes (100:1).
+### A viral short link receives a million reads while its owner edits the destination. How do you manage freshness? {mid, hot, id=1oh75m}
+Store a unique short-code mapping and cache hot redirects. Choose redirect and cache policies around editability. Invalidate the cached mapping on edit and bound remaining staleness across clients and edge caches.
 
-**API**: `POST /links {url}` → `{code}`; `GET /:code` → **301/302** redirect.
+#### Practice task
+The owner promises edits take effect within one minute. What breaks that promise if the server cache clears immediately?
 
-**Code generation**:
-- Auto-increment ID → **Base62** encode (7 chars = 3.5 trillion codes). Predictable, but simple.
-- Or random 7 chars with a unique constraint and retry on collision.
+> [!check] A browser or edge cache can still serve a long-lived redirect. Every cache layer must respect the freshness contract.
 
-**Storage**: `links(code PK, url, user_id, expires_at, created_at)`.
+### A notification vendor accepts a message but the connection drops. How do you decide whether to send it again? {senior, hot, id=14dz5w}
+Store a delivery record per recipient, channel and business event. Use a provider idempotency key or status lookup to resolve the ambiguous send. Without either, explicitly choose the cost of a duplicate versus a missed notification.
 
-**Scale**: cache hot codes in **Redis** (most traffic hits few links), CDN/edge redirects, read replicas. Analytics: push click events to a **queue** and aggregate asynchronously, so the redirect stays fast.
+#### Practice task
+Choose delivery keys for one order update sent by email and push. What changes on retry?
 
-> [!tip] 301 is cached by browsers (fewer hits, less analytics). 302 hits your server every time (accurate analytics).
+> [!check] Channel distinguishes the two keys. A retry on the same channel reuses its original key and recorded attempt.
 
-### Design a notification system (email, SMS, push). {senior, hot}
-- Services call a **Notification API** with `user_id`, template and data.
-- API checks **user preferences** and opt-outs, renders templates, then puts one message per channel on a **queue**.
-- **Channel workers** send via providers (SES/SendGrid, Twilio/MSG91, FCM/APNs), with **retries, backoff and a dead-letter queue**; fail over to a second provider.
-- **Idempotency key** per notification so retries don't double-send; **rate limits** per user.
-- Store status (queued, sent, delivered, failed) and provider callbacks; priority queues so OTPs aren't stuck behind marketing emails.
+### Stock is reserved for ten minutes and payment confirmation arrives at minute eleven. What should checkout do? {senior, hot, id=1s3fiu}
+Treat reservation expiry and payment as separate durable states. Check whether stock is still held or can be reserved again atomically. If a captured payment cannot be fulfilled, initiate an idempotent refund and notify the customer.
 
-### Design the checkout of an e-commerce site. {senior, hot}
-1. **Cart** in DB/Redis; prices re-validated on the server at checkout.
-2. **Reserve inventory** for N minutes (atomic decrement or reservation table with expiry).
-3. Create **order** (`pending_payment`) with an idempotency key; create gateway order.
-4. Payment via gateway; confirmation through **signature verification + webhook**.
-5. On success: order `paid` → event `OrderPaid` → queue consumers: invoice, email, shipping, analytics.
-6. On failure/timeout: release reservation; **reconciliation job** catches stuck orders.
+#### Practice task
+The last item sold at minute ten and the late payment is captured. List the order, inventory and refund outcomes.
 
-Concerns to mention: double clicks (idempotency), overselling (locks/atomic updates), flash-sale load (queue + waiting room), consistency between order and payment (state machine + webhooks), observability.
+> [!check] Keep the new buyer's reservation intact. Mark the late order unfulfillable, create one refund and track it to confirmation.
 
-### Design a rate limiter. {senior}
-- Where: API gateway or middleware; key by user ID / API key / IP.
-- Algorithms: **token bucket** (allows short bursts, common), **sliding window log/counter** (accurate), fixed window (simple, burst at edges).
-- Store counters in **Redis** so all servers share them; use a Lua script or `INCR` + `EXPIRE` for atomicity.
-- Response: **429** with `Retry-After` and `X-RateLimit-Remaining` headers.
-- Different limits per plan/endpoint; fail open or closed if Redis is down (decide and explain).
+### A partner can burst 20 requests and sustain five per second. How would you enforce that across replicas? {senior, id=uiujdc}
+Use a token bucket keyed by partner with capacity 20 and refill rate five per second. Perform refill and consumption atomically against shared state or apportion bounded quotas. Define how the gateway behaves if that state is unavailable.
 
-### Design a chat application. {senior}
-- **WebSocket** connections to chat servers; a connection registry (user → server) in Redis.
-- Send message → persist to DB (Cassandra/Mongo/Postgres partitioned by conversation) → publish via **Redis pub/sub / Kafka** to the server holding the recipient's socket.
-- Offline users get **push notifications**; on reconnect, fetch messages after the last seen ID.
-- Message IDs ordered per conversation; delivery/read receipts as events; media in S3 via signed URLs.
-- Scale: horizontal chat servers behind an L4 load balancer, sticky connections, presence with TTL heartbeats.
+#### Practice task
+Start full, receive 25 simultaneous calls, then wait two seconds. How many pass immediately and how many tokens return?
+
+> [!check] Twenty pass immediately, five are limited and ten tokens refill over two seconds if no further calls arrive.
+
+### A chat client sends a message, loses the acknowledgement and reconnects. How do you avoid double messages? {senior, id=1myxj7}
+Give the send a stable client message ID, deduplicate it durably within the sender or conversation scope and assign a server ordering cursor. Reconnect from the last confirmed cursor and merge overlapping history by message identity.
+
+#### Practice task
+Replay the same client ID twice, then receive the live copy after fetching history. How many bubbles should the user see?
+
+> [!check] One durable message, one server ordering position and one bubble after the client merges the copies.

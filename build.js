@@ -125,6 +125,11 @@ function md(src) {
         kind = m[1].toLowerCase();
         buf[0] = buf[0].slice(m[0].length);
       }
+      if (kind === 'check' || kind === 'worked') {
+        const label = kind === 'check' ? 'Check your answer' : 'Compare worked solutions';
+        out.push(`<details class="practice-reveal"><summary>${label}</summary>${md(buf.join('\n'))}</details>`);
+        continue;
+      }
       out.push(
         `<div class="callout callout-${esc(kind)}"><span class="callout-label">${CALLOUTS[kind] || 'Note'}</span>${md(buf.join('\n'))}</div>`
       );
@@ -206,7 +211,8 @@ function parseTopic(file) {
         head = head.slice(0, tm.index).trim();
       }
       const level = ['basic', 'mid', 'senior'].find((l) => tags.includes(l)) || 'mid';
-      let id = `${topic.id}-${hash(head)}`;
+      const storedId = tags.find((tag) => /^id=[a-z0-9-]+$/.test(tag));
+      let id = `${topic.id}-${storedId ? storedId.slice(3) : hash(head)}`;
       while (seen.has(id)) id += 'x';
       seen.add(id);
       const html = md(ans);

@@ -3,208 +3,188 @@ id: php
 title: PHP
 short: PHP
 color: #7b7fc4
-blurb: Core PHP, OOP, SOLID, PHP 8 features, sessions, security, Composer and how PHP-FPM actually serves a request.
+blurb: Follow a request through PHP-FPM, compare tricky values and test the boundaries of a PHP service.
 ---
 
 ## Cheatsheet
-- `==` compares after type juggling; ==`===` compares value **and** type==. In PHP 8, `0 == "abc"` is **false**.
-- Interface = contract only; abstract class = partial implementation; trait = **copy-paste reuse** of methods.
-- PHP 8: **named args, union types, match, nullsafe `?->`, constructor promotion, enums (8.1), readonly (8.1), JIT**.
-- `include` warns and continues; `require` is fatal on failure; `_once` versions load only once.
-- Sessions: data on the **server**, ID in a cookie. Cookies: data in the **browser**.
-- Security: prepared statements (PDO), `htmlspecialchars` on output, `password_hash`, CSRF tokens.
-- PHP is **shared-nothing**: each request starts fresh; PHP-FPM keeps a pool of worker processes.
-- **OPcache** stores compiled bytecode so scripts aren't recompiled on every request.
-- Composer: `composer.lock` pins exact versions; PSR-4 autoloading maps namespaces to folders.
+- Identifiers with leading zeros should stay strings.
+- A generator saves memory only when the reader and writer also stream.
+- An occupied PHP-FPM worker can be waiting even when CPU usage is low.
 
 ## Core PHP
 
-### `==` vs `===` in PHP {basic, hot}
-- `==` (loose): converts types before comparing. `"1" == 1` is true, `null == false` is true.
-- `===` (strict): value **and** type must match. `"1" === 1` is false.
+### An import uses "0012" and "12" as distinct product codes. How should PHP compare them? {basic, hot, id=11r9xy}
+Compare validated strings with strict equality. Loose equality can compare numeric strings as numbers and erase meaningful leading zeros. Keep identifiers as strings from input through storage.
 
-PHP 8 changed string-to-number comparison: `0 == "abc"` is now **false** (it was true in PHP 7).
+#### Practice task
+Predict the loose and strict comparison results for those two codes.
 
-> [!tip] Always prefer `===`, and use `in_array($x, $arr, true)` for strict checks. Loose comparison bugs are a classic security issue (e.g. `"0e123" == "0e456"` is true because both look like 0 in scientific notation).
+> [!check] Loose equality is true. Strict equality is false because the strings differ.
 
-### `include` vs `require` vs `include_once` vs `require_once` {basic}
-| | File missing | Loads twice? |
-|---|---|---|
-| `include` | Warning, script continues | Yes |
-| `require` | **Fatal error**, script stops | Yes |
-| `include_once` / `require_once` | Same as above | No, only once |
+### A missing PHP bootstrap file lets a job start half-configured. How should startup behave? {basic, id=1g3smi}
+Required configuration should fail startup immediately. Use Composer autoloading for classes and `require_once` for a necessary bootstrap file that must execute once. Implement optional features explicitly.
 
-In modern PHP you rarely use these directly; **Composer autoloading** loads classes.
+#### Practice task
+Remove the bootstrap from a test package. What should happen before the first job is claimed?
 
-### Sessions vs cookies {basic, hot}
-- **Cookie**: small data stored **in the browser**, sent with every request. The user can read and edit it.
-- **Session**: data stored **on the server** (files, Redis, DB). Only a **session ID** goes in a cookie.
+> [!check] Startup fails and reports the missing dependency before any work is consumed.
 
-Secure session setup: `session_regenerate_id(true)` after login (prevents session fixation), cookie flags `HttpOnly`, `Secure`, `SameSite=Lax`. With multiple servers, store sessions in **Redis** so any server can read them.
+### A cart disappears whenever traffic moves to another PHP server. Where would you look? {basic, hot, id=1qusxv}
+A session cookie usually holds an identifier while cart data lives on the server. If each server stores sessions on local disk, another server may see an empty session. Use shared session storage and consistent cookie settings.
 
-### What are superglobals? {basic}
-Built-in arrays available everywhere: `$_GET`, `$_POST`, `$_REQUEST`, `$_SERVER`, `$_SESSION`, `$_COOKIE`, `$_FILES`, `$_ENV`, `$GLOBALS`.
+#### Practice task
+Send the same session cookie to replicas A and B after adding an item on A. What verifies the fix?
 
-> [!warn] Never trust them. Validate and sanitize every value from `$_GET`, `$_POST`, `$_COOKIE` and `$_FILES`.
+> [!check] Both requests retrieve the same cart, including after A is removed from service.
 
-### How does PHP handle a request (PHP-FPM, Nginx, OPcache)? {mid, hot}
-1. **Nginx** receives the request; static files are served directly.
-2. `.php` requests go to **PHP-FPM** over FastCGI.
-3. FPM picks a free **worker process** from its pool (`pm = dynamic`, `pm.max_children`).
-4. The worker compiles the script to opcodes (or takes them from **OPcache**), runs it, returns the output.
-5. ==Memory is cleared after the request (shared-nothing architecture).==
+### A search works on GET but reads the wrong value on POST. Which PHP input should the handler use? {basic, id=1iyn1y}
+Read from the source defined by the endpoint contract. Use `$_GET` for query parameters, `$_POST` for supported form fields, or decode a JSON request body. Validate type and shape before using the value.
 
-Tuning: `pm.max_children ≈ available RAM / average worker memory`. Too low → requests queue (502/504); too high → server swaps.
+#### Practice task
+Put page 2 in the query and page 5 in a form body. What should a query-only pagination endpoint use?
 
-### Pass by value vs pass by reference {basic}
-By default variables are **passed by value** (a copy). Use `&` to pass by reference. Objects are passed as a **handle**: the function can change the object's properties, but reassigning the parameter doesn't affect the caller.
+> [!check] Page 2. A documented source prevents ambiguous precedence between inputs.
 
-```php
-function addOne(int &$n) { $n++; }
-$x = 1; addOne($x); // $x = 2
-```
+### CPU is quiet but Nginx waits for PHP-FPM. Why might OPcache tuning miss the bottleneck? {mid, hot, id=1koi9v}
+FPM workers remain occupied while waiting on a database or external API. OPcache saves compilation time. Inspect worker occupancy, the listen queue and dependency spans before increasing worker count.
+
+#### Practice task
+All 20 workers wait one second for shipping quotes. Estimate their maximum steady completion rate for those requests.
+
+> [!check] Around 20 requests per second before other costs. Additional workers also consume memory and provider capacity.
+
+### A helper changes the original order even though its object parameter has no ampersand. Why? {basic, id=1wgu57}
+PHP passes the object handle by value. Updating a property through that handle changes the shared object. Reassigning the local variable affects only the local binding unless passed by reference.
+
+#### Practice task
+Compare changing the order's status with assigning a new order to the parameter. Which change does the caller see?
+
+> [!check] The caller sees the property update on the original object and keeps its original handle after local reassignment.
 
 ## OOP
 
-### Abstract class vs interface vs trait {mid, hot}
-| | Abstract class | Interface | Trait |
-|---|---|---|---|
-| Purpose | Base with shared code | Contract | Reuse methods horizontally |
-| Methods | Abstract + concrete | Signatures only (+ constants) | Concrete (can be abstract) |
-| Properties | Yes | No | Yes |
-| Multiple? | Extend **one** | Implement **many** | Use **many** |
+### Two shipping carriers need the same quote API but different authentication. Which PHP abstraction fits? {mid, hot, id=shdtyu}
+Define a carrier interface for the behavior checkout needs and implement a separate adapter per carrier. Share genuinely common code through composition. Add an abstract base class only when the shared workflow is stable.
 
-```php
-interface PaymentGateway { public function charge(int $amountPaise): Payment; }
-abstract class BaseGateway implements PaymentGateway {
-    protected function log(string $m): void { /* shared */ }
-}
-trait HasUuid { public static function bootHasUuid() { /* ... */ } }
-```
+#### Practice task
+Specify a fake carrier that can be substituted for both real adapters in a checkout test.
 
-> [!say] "Interface when different classes must follow the same contract; abstract class when they also share code; trait to reuse code across unrelated classes."
+> [!check] It accepts the same quote request and returns the same quote or error contract without using either carrier's credentials.
 
-### Explain the four pillars of OOP with PHP examples. {basic, hot}
-- **Encapsulation**: hide internal state with `private`/`protected`; expose methods (`$account->deposit(100)` instead of touching `$balance`).
-- **Abstraction**: expose **what** something does, hide **how** (`PaymentGateway::charge()`).
-- **Inheritance**: `class Admin extends User` reuses and extends behaviour.
-- **Polymorphism**: same interface, different behaviour; code calls `$gateway->charge()` whether it's Stripe or Razorpay.
+### A support script can set an invoice balance to a negative number. How would OOP help? {basic, hot, id=19b15y}
+Keep balance private and expose operations such as applying a credit that validate amount and currency. Give callers an invoice abstraction whose public operations preserve the business rules.
 
-### Explain SOLID principles. {mid, hot}
-1. **S**ingle Responsibility: a class has one reason to change (controller doesn't send emails and build PDFs).
-2. **O**pen/Closed: open for extension, closed for modification (add a new gateway class instead of a new `if`).
-3. **L**iskov Substitution: subclasses must work wherever the parent works.
-4. **I**nterface Segregation: many small interfaces beat one big one.
-5. **D**ependency Inversion: depend on **abstractions** (interfaces), not concrete classes; inject dependencies.
+#### Practice task
+Start with 500 cents and attempt credits of 200 and 400 in sequence. Define the expected balance after each.
 
-> [!tip] Interviewers love a real example. "We had a `PaymentService` with a giant switch per gateway. I refactored it to a `PaymentGateway` interface with one class per provider, resolved through the container. Adding PayU took one new class."
+> [!check] The first succeeds with 300 remaining. Under a no-overcredit rule, the second fails and the balance stays 300.
 
-### Static vs self vs `$this`; what is late static binding? {mid}
-- `$this`: the current **object**.
-- `self::`: the class where the code is **written**.
-- `static::`: the class that was **actually called** at runtime (late static binding).
+### Adding SMS receipts forces changes to the invoice calculator. Which design dependency is wrong? {mid, hot, id=wei1fc}
+Separate calculation from delivery. Let the order workflow depend on a receipt-sender interface. Email and SMS implement that narrow contract, so adding delivery channels leaves pricing rules independent.
 
-```php
-class Model { public static function create() { return new static(); } }
-class User extends Model {}
-User::create(); // returns User (with `new self()` it would return Model)
-```
+#### Practice task
+Sketch a test for rounding tax that needs no delivery fake. What does it instantiate?
 
-### What are magic methods? {mid}
-Special methods PHP calls automatically: `__construct`, `__destruct`, `__get`, `__set`, `__isset`, `__unset`, `__call`, `__callStatic`, `__toString`, `__invoke`, `__clone`, `__serialize`/`__unserialize`.
+> [!check] Only the calculator and its pricing inputs. A separate workflow test covers sending the calculated receipt.
 
-Laravel uses them a lot: Eloquent attributes use `__get`/`__set`, facades use `__callStatic`, dynamic `where` clauses use `__call`.
+### A named constructor in a PHP base class returns the base type when called on a subclass. What changes? {mid, id=ktms9k}
+If subclass construction is part of the contract, `new static(...)` uses the class named by the caller. `new self(...)` constructs the defining class. Ensure subclasses support the factory's constructor arguments.
+
+#### Practice task
+Call an inherited factory on ExpressShipment and predict the class produced by each expression.
+
+> [!check] Late static binding constructs ExpressShipment. The self expression constructs the class defining the factory.
+
+### A misspelled property on a PHP model silently returns null. How would you expose the error earlier? {mid, id=1o4fbp}
+A broad magic `__get` can hide spelling errors. Prefer declared properties or explicit accessors for fixed fields. When a dynamic field map is intentional, reject unknown keys and document the allowed names.
+
+#### Practice task
+Read a known nullable field and a misspelled one. How should a strict accessor distinguish them?
+
+> [!check] The known field can return null. The unknown name produces a distinct error.
 
 ## Modern PHP (8.x)
 
-### What's new in PHP 8.0–8.3? {mid, hot}
-- **8.0**: JIT, named arguments, union types, `match` expression, nullsafe `?->`, constructor property promotion, attributes, `str_contains`, throw as expression.
-- **8.1**: **enums**, **readonly properties**, fibers, `never` return type, first-class callable syntax `strlen(...)`, pure intersection types.
-- **8.2**: readonly classes, DNF types, deprecated dynamic properties, `true`/`false`/`null` standalone types.
-- **8.3**: typed class constants, `json_validate()`, `#[\Override]` attribute.
-- **8.4**: property hooks, asymmetric visibility, `new` without parentheses in chains.
+### A PHP API accepts any string as an order status. Which language feature would tighten the contract? {mid, hot, id=1by19y}
+Represent the finite statuses with a backed enum in PHP 8.1 or later. Convert untrusted strings at the boundary and handle unknown values explicitly. The rest of the application then receives a valid status.
 
-```php
-enum OrderStatus: string { case Pending = 'pending'; case Paid = 'paid'; }
+#### Practice task
+Map "paid" and "paidd" using a string-backed enum's `tryFrom`. What should the endpoint do?
 
-final class Money {
-    public function __construct(public readonly int $amount, public readonly string $currency = 'INR') {}
-}
+> [!check] Accept the paid case. Handle the null result for the typo with a validation error.
 
-$label = match ($status) {
-    OrderStatus::Paid => 'Paid',
-    OrderStatus::Pending => 'Waiting',
-};
-$city = $user?->address?->city;
-```
+### A status mapper treats integer 1 and string "1" as the same case. How can you make that explicit? {basic, id=lk5dql}
+PHP `match` uses strict comparison and returns a value. Normalize or validate the external type first, then handle each permitted case. Decide how unknown values should fail.
 
-### `match` vs `switch` {basic}
-`match` is an **expression** (returns a value), uses **strict comparison** (`===`), has **no fall-through**, and throws `UnhandledMatchError` if nothing matches. `switch` uses loose comparison and needs `break`.
+#### Practice task
+With only an integer arm for 1 and a default arm, predict the result for the string "1".
 
-### What are generators and `yield`? {mid}
-A generator returns values **one at a time** without building the whole array in memory. Ideal for large files or DB exports.
+> [!check] It reaches the default arm. Matching can reveal that the integration supplied the wrong type.
 
-```php
-function readLines(string $file): Generator {
-    $h = fopen($file, 'r');
-    while (($line = fgets($h)) !== false) yield $line;
-    fclose($h);
-}
-foreach (readLines('10gb.csv') as $line) { /* constant memory */ }
-```
+### A PHP job exports a million rows. Does adding `yield` alone bound memory use? {mid, id=s3ablg}
+A generator yields one item at a time, but its source and consumer must also stream. Reading all rows with fetchAll before yielding, or collecting every yielded row afterward, still holds the whole dataset.
 
-### Error handling: exceptions vs errors in PHP 7+ {mid}
-Since PHP 7, most fatal errors are thrown as `Error`. Both `Error` and `Exception` implement `Throwable`.
+#### Practice task
+Mark the eager step in this pipeline: fetchAll, yield rows, write CSV lines. Replace it.
 
-```php
-try { riskyCall(); }
-catch (PaymentException $e) { /* domain error */ }
-catch (Throwable $e) { report($e); }
-finally { /* cleanup */ }
-```
+> [!check] Fetch bounded pages or use an appropriately configured unbuffered cursor, then write and release each row.
 
-Create **domain exceptions** (`InsufficientBalanceException`) instead of generic ones; log with context; never show raw errors to users (`display_errors=Off` in production).
+### A PHP worker claims a job and then a TypeError escapes. How should it finish? {mid, id=l68alz}
+At the worker boundary, catch `Throwable` for failure reporting and release resources in `finally`. Classify deterministic code errors separately from transient failures. Acknowledge successful processing only after its durable effects succeed.
+
+#### Practice task
+A malformed job fails identically three times. Specify its next destination and what debugging context travels with it.
+
+> [!check] Move it to failed-job handling with job identity, exception type and safe diagnostics. Endless immediate retries repeat the same fault.
 
 ## Security
 
-### How do you prevent SQL injection in PHP? {basic, hot}
-Use **prepared statements with bound parameters** (PDO or MySQLi). Never concatenate user input into SQL.
+### A report filters by customer and lets users choose a sort column. Which parts can be PDO parameters? {basic, hot, id=e7yuqg}
+Bind data values such as customer ID. Choose column names and directions from a fixed map, since a value placeholder cannot represent SQL syntax. Keep account authorization in the query scope.
 
-```php
-$stmt = $pdo->prepare('SELECT * FROM users WHERE email = ?');
-$stmt->execute([$email]);
-```
+#### Practice task
+Design the mapping for sort choices newest and total. What happens for an unknown choice?
 
-For dynamic column names or sort order (which can't be bound), use an **allow list**: `in_array($sort, ['name', 'created_at'], true)`.
+> [!check] Map them to prewritten order clauses for date and total. Reject an unknown choice or use a documented default.
 
-### How do you prevent XSS and CSRF? {mid, hot}
-**XSS** (attacker's script runs in a victim's browser): escape output with `htmlspecialchars($v, ENT_QUOTES, 'UTF-8')` (Blade/Twig do it automatically), add a **Content-Security-Policy**, set cookies `HttpOnly`.
+### A profile form both saves a biography and renders it later. Which two boundaries need protection? {mid, hot, id=12p0g5}
+Verify CSRF protection on the cookie-authenticated write. Escape the stored biography for its output context when rendering it. Each check protects a different part of the request lifecycle.
 
-**CSRF** (victim's browser is tricked into sending a request): use a **random token** per session in forms and check it on POST; `SameSite` cookies; check the `Origin` header.
+#### Practice task
+Submit a valid biography without a CSRF token, then render a previously stored biography containing angle brackets.
 
-### How should passwords be stored? {basic, hot}
-Use `password_hash($password, PASSWORD_DEFAULT)` (bcrypt, or `PASSWORD_ARGON2ID`) and `password_verify()`. It adds a **unique salt** automatically and is slow on purpose.
+> [!check] The write is denied. The plain-text biography displays literal brackets when rendered in HTML.
 
-> [!warn] Never use `md5`, `sha1` or plain `sha256` for passwords; they are too fast to brute-force. Never encrypt passwords (encryption can be reversed).
+### How do you change password hashing settings without resetting every user's password? {basic, hot, id=1gtdo1}
+Verify the existing hash with `password_verify`. After successful login, use `password_needs_rehash` with the chosen policy, then hash the submitted password and replace the old hash.
 
-### How do you secure file uploads? {mid}
-- Validate **MIME type from content** (`finfo`), not just the extension; limit size.
-- Rename files (random name), store **outside the web root** or in S3.
-- Never execute uploaded files; disable PHP execution in the upload folder.
-- Scan for malware if needed; serve through signed URLs.
+#### Practice task
+Trace one successful login with an older hash and one failed login. Which row can be upgraded?
+
+> [!check] Only the successfully verified password can produce a trusted replacement hash.
+
+### A customer uploads a file named invoice.pdf. What must the PHP service decide before sharing it? {mid, id=g14eg1}
+Treat the name and browser MIME type as claims. Enforce size and allowed content checks, store under a server-generated key outside executable paths, and authorize downloads. Keep a display name separately.
+
+#### Practice task
+Two customers upload files with the same name. Define storage keys and access-test outcomes.
+
+> [!check] The stored objects have different keys. Each customer can download only their authorized object.
 
 ## Composer & Standards
 
-### What is Composer? `composer.json` vs `composer.lock` {basic, hot}
-Composer is PHP's **dependency manager** and autoloader.
-- `composer.json`: the packages you want, with version **ranges** (`^10.0`).
-- `composer.lock`: the **exact** versions installed. Commit it so every machine and server gets the same versions.
-- `composer install` reads the lock file (use in CI/production); `composer update` resolves new versions and rewrites the lock.
+### A Composer build passes locally but CI installs different transitive versions. Which file matters? {basic, hot, id=1ovp1v}
+Commit the application's `composer.lock` and deploy with `composer install`. Use `composer update` deliberately to resolve new versions and review the lockfile change with the test results.
 
-Production: `composer install --no-dev --optimize-autoloader`.
+#### Practice task
+Build the same commit twice from empty vendor directories with compatible PHP platforms. Which dependency input fixes the versions?
 
-### What is PSR? Which ones matter? {mid}
-PHP Standards Recommendations from PHP-FIG:
-- **PSR-1/PSR-12**: coding style.
-- **PSR-4**: autoloading (namespace → folder).
-- **PSR-3**: logger interface. **PSR-7**: HTTP messages. **PSR-11**: container interface. **PSR-15**: HTTP middleware.
+> [!check] The committed lockfile selects the resolved package versions for both installs.
+
+### A vendor library demands its own logger. How can two PHP packages share your application's logger? {mid, id=uv8aal}
+Use the PSR-3 LoggerInterface at their boundary. Inject an adapter for the application's logging backend and pass structured context with the message. Keep credentials and customer secrets out of that context.
+
+#### Practice task
+Specify a test logger assertion for a failed order sync. What fields allow support to find the request?
+
+> [!check] Assert the expected severity and an order or correlation ID alongside the message.
