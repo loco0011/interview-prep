@@ -3,156 +3,369 @@ id: devops
 title: DevOps & Cloud
 short: DevOps
 color: #f97316
-blurb: Follow a request through a deployment and decide when to drain, roll back or promote a release.
+blurb: Docker, CI/CD, Nginx, Kubernetes, AWS and monitoring — explained with everyday pictures.
 ---
 
 ## Cheatsheet
-- Promote the tested image digest across environments.
-- Readiness decides when traffic starts. Draining gives existing requests time to finish.
-- Page on failed customer outcomes and use infrastructure metrics to explain them.
+- **Image = recipe + ingredients (read-only). Container = the meal being eaten (temporary).**
+- **Dockerfile layer cache: put what changes least at the top.**
+- **Build once, promote the same digest everywhere.**
+- **Readiness = "open for customers". Liveness = "still breathing".**
+- **502 = upstream gave a bad answer. 504 = upstream never answered in time.**
+- **Alert on customer pain (failed checkouts), not on CPU.**
 
 ## Docker
 
-### A redeployed container loses yesterday's uploads. What did the image actually preserve? {basic, hot, id=16nzm8}
-An image packages the application and its dependencies. Files written into a container's writable layer belong to that instance. Put user uploads in durable object storage or a volume with the required lifetime.
+### Image vs container — why did my uploads vanish after redeploy? {basic, hot, id=16nzm8}
+**Short answer:** An **image** is a read-only template. A **container** is a running instance with a **temporary writable layer**. Redeploy = new container = that layer is gone. Store uploads in **S3** or a **volume**.
+
+> [!remember] The image is a **class**, the container is an **object**. Or: the image is a **frozen pizza**, the container is **the one you're eating**. Crumbs on the plate don't go back into the box.
+
+#### How it works
+- Volumes persist beyond the container. Bind mounts map a host folder.
+- With multiple replicas, use **object storage**. Local volumes aren't shared between hosts.
+
+> [!real] A Laravel app stored avatars in `storage/app/public`. Every deploy "deleted" all avatars.
+
+#### Senior follow-up
+**"Containers should be…"** stateless and disposable (12-factor). State goes in DBs, caches and object stores.
 
 #### Practice task
-Start two replicas behind a router. An upload lands on A and a download lands on B. Which storage design serves the same bytes?
+Upload lands on replica A, download goes to B. Which storage works?
 
-> [!check] Both replicas need access to the same stored object and a durable reference to it. Separate local directories cannot guarantee that.
+> [!check] A shared object store (S3) with the key saved in the DB.
 
-### A one-line Node source edit reinstalls every dependency in Docker. How would you reorder the build? {mid, hot, id=1iyp6w}
-Copy the package manifest and lockfile, run npm ci, then copy changing source and compile. Use a runtime stage containing the compiled app and its runtime dependencies. Exclude host node_modules from the build context.
+### How do you make Docker builds fast with layer caching? {mid, hot, id=1iyp6w}
+**Short answer:** Order matters: **copy `package.json` + lockfile → install → then copy source.** A source edit then reuses the cached `npm ci` layer. Use **multi-stage** builds for small runtime images.
+
+> [!remember] Packing a suitcase: put the **things you never change at the bottom**. Changing your top shirt shouldn't mean unpacking everything.
+
+#### How it works
+```dockerfile
+FROM node:22 AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM node:22-slim
+WORKDIR /app
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/node_modules ./node_modules
+CMD ["node", "dist/server.js"]
+```
+- Add `.dockerignore` with `node_modules`, `.git`, `.env`.
+
+> [!real] Builds dropped from 6 minutes to 40 seconds by moving `COPY . .` below `npm ci`.
+
+#### Senior follow-up
+**"Production deps only?"** `npm ci --omit=dev` in a separate stage. Also: a non-root `USER`, and pinned base image digests.
 
 #### Practice task
-Predict the first invalidated layer after a source edit and after a lockfile edit.
+Which layer is invalidated first by a source edit? By a lockfile edit?
 
-> [!check] Source changes invalidate the source copy and following layers. A new lockfile also invalidates dependency installation.
+> [!check] Source: `COPY . .` onward. Lockfile: `COPY package*.json` onward, so `npm ci` reruns.
 
-### Your Laravel web container is healthy, but queue jobs run yesterday's code. What would you deploy together? {mid, id=k4ch2d}
-Build the app and its Composer dependencies once. Run PHP-FPM and queue workers from the same immutable release with different startup commands. Drain and restart long-lived workers during deployment, accounting for old jobs still in the queue.
+### Web is updated but queue workers run old code. Why? {mid, id=k4ch2d}
+**Short answer:** Workers are **long-running processes**: they loaded the code at start. Deploy the **same image** for web and workers, and **restart workers** (`php artisan queue:restart`) on each release.
 
-#### Practice task
-A queued job was serialized before the release. Which compatibility test should the new worker pass?
+> [!remember] You updated the **menu at the counter**, but the **kitchen staff are still reading yesterday's printout**.
 
-> [!check] It should decode and process the old payload or route its version to a compatible handler.
+#### How it works
+- One image, different commands: `php-fpm` vs `php artisan queue:work`.
+- Old jobs already in the queue must still deserialise → keep payloads backward compatible.
 
-### A container ignores shutdown until Docker kills it. What would you inspect in its startup command? {basic, id=12hc0l}
-Check which process is PID 1 and whether it receives termination signals. Use exec-form startup or have a wrapper exec the application after setup. Ensure the application actually handles shutdown within the grace period.
+> [!real] A renamed job class caused "class not found" for jobs queued before the deploy.
 
-#### Practice task
-Sketch the process tree before and after replacing a shell wrapper's last line with exec.
-
-> [!check] Before, the shell can sit between Docker and the child. After exec, the app replaces the shell and receives the signal directly.
-
-### A Compose app tries localhost for its database and refuses the connection. Which host should it use? {basic, id=1evq00}
-Inside the app container, localhost refers to that container. Connect to the database service name and its container port on the shared Compose network. Retry initial connections while the database becomes ready.
+#### Senior follow-up
+**"Graceful worker restart?"** Workers finish the current job, then exit. The supervisor starts the new version.
 
 #### Practice task
-A database publishes host port 5433 to container port 5432 and is named db. Give the endpoint for the app and a host-side client.
+A job serialized before the release. What must the new worker handle?
 
-> [!check] The app uses db port 5432. A client on the host uses localhost port 5433 if published there.
+> [!check] Decode and process the old payload (or route it to a compatible handler).
+
+### Why does my container ignore SIGTERM (the PID 1 problem)? {basic, id=12hc0l}
+**Short answer:** With shell-form `CMD npm start` or a wrapper script, **the shell is PID 1** and doesn't forward signals. Use exec form `CMD ["node","server.js"]`, `exec node server.js` in scripts, or `--init` / tini.
+
+> [!remember] A message for the manager goes to the **receptionist (the shell)**, who **doesn't pass it on**. Docker waits, then forcibly evicts everyone (SIGKILL after 10 s).
+
+#### How it works
+- `docker stop` sends SIGTERM → waits (default 10 s) → SIGKILL.
+- `npm start` also doesn't forward signals well, so run `node` directly.
+
+> [!real] Every deploy took exactly 10 s per container and dropped in-flight requests.
+
+#### Senior follow-up
+**"Zombie processes?"** PID 1 must reap child processes. tini/`--init` does this.
+
+#### Practice task
+The process tree before and after adding `exec` to the script's last line?
+
+> [!check] Before: sh → node. After: node is PID 1 and gets the signal.
+
+### Why can't my app connect to the database at `localhost` in Docker Compose? {basic, id=1evq00}
+**Short answer:** Inside a container, `localhost` is **that container itself**. Use the **service name** (`db`) and the **container port** (5432).
+
+> [!remember] Each container is its **own house**. "localhost" means **"my own house"**. To visit the neighbour, use their **address (service name)**.
+
+#### How it works
+- Compose creates a network where service names resolve via DNS.
+- `ports: "5433:5432"` is host:container. Only the host uses 5433.
+- `depends_on` + `condition: service_healthy`, plus retry logic in the app.
+
+> [!real] The single most common Docker beginner bug.
+
+#### Senior follow-up
+**"From container to host?"** `host.docker.internal`.
+
+#### Practice task
+`db` publishes 5433:5432. Endpoint from the app? From the host?
+
+> [!check] App: `db:5432`. Host: `localhost:5433`.
 
 ## CI/CD
 
-### A release passed staging. How do you prove production received the same build? {mid, hot, id=t14h8e}
-Build once in CI, record the image digest and promote that digest after tests and smoke checks. Supply environment-specific configuration at runtime. Record the deployed digest alongside release health metrics.
+### How do you guarantee production runs the exact build you tested? {mid, hot, id=t14h8e}
+**Short answer:** **Build once**, push the image, and **promote the same digest** (`sha256:…`) from staging to production. Tags like `latest` can move; digests can't. Config comes from the environment.
+
+> [!remember] Taste the **exact cake** you'll serve, not "a cake from the same recipe" baked later.
+
+#### How it works
+- CI: build → test → push `app@sha256:abc` → deploy staging → smoke test → deploy the same digest to prod.
+- Log the deployed digest with release metrics.
+
+> [!real] Rebuilding for production pulled a new base image patch, a "tested" release that wasn't.
+
+#### Senior follow-up
+**"Supply chain?"** Sign images (cosign), generate an SBOM, scan (Trivy), and pin base image digests.
 
 #### Practice task
-The staging and production images share a tag but have different digests. What can the release record establish?
+Same tag, different digests. What does that prove?
 
-> [!check] They are different image artifacts. Promote the tested digest to make artifact identity verifiable.
+> [!check] They're different builds. Deploy by digest.
 
-### A rolling deploy returns errors during the first 15 seconds of each new instance. What would you change? {senior, hot, id=jn3exe}
-Keep the new instance out of traffic until readiness passes. Preserve enough old ready capacity during startup and drain terminating instances. Use backward-compatible schema changes while both versions serve requests.
+### Why do rolling deploys error during startup, and how do you fix it? {senior, hot, id=jn3exe}
+**Short answer:** Traffic hits new pods **before they're ready**, or old pods are killed mid-request. Use **readiness probes**, `maxUnavailable: 0`, graceful **draining**, and **backward-compatible** DB changes.
+
+> [!remember] A new cashier opens their till **only after counting the float** (readiness). The leaving cashier **finishes the current customer** before closing (draining).
+
+#### How it works
+- Readiness: checks DB connection and warm-up. Only then do Service endpoints include the pod.
+- `preStop: sleep 5` lets the load balancer stop sending traffic before SIGTERM.
+- Both versions run at once, so the schema must work for both (expand/contract).
+
+> [!real] JVM/Node apps warming caches for 15 s returned 503s on every deploy until a readiness probe was added.
+
+#### Senior follow-up
+**"Liveness pitfalls?"** Don't make liveness check the DB. A DB blip would restart every pod (cascading failure).
 
 #### Practice task
-Draw a rollout where startup takes 15 seconds and an old request needs 5 seconds to finish.
+Startup 15 s, old request 5 s. Draw the rollout.
 
-> [!check] Start the new instance, wait for readiness, shift traffic, then give the old instance time to finish its in-flight request.
+> [!check] Start new → wait ready → shift traffic → old one drains → old one stops.
 
-### A secret rotates successfully in the vault but workers still use the old value. Where can rotation stall? {mid, id=j8rhlu}
-Trace how each process obtains the credential. An environment value injected at startup stays in that process until restarted. Support a bounded overlap if available, roll consumers to the new value and verify usage before revocation.
+### Secret rotated in the vault, but workers still use the old one. Why? {mid, id=j8rhlu}
+**Short answer:** Env vars are read **at process start**. Running processes keep the old value until restarted. Rotate with **overlap**: both old and new valid → roll all consumers → verify → revoke the old one.
+
+> [!remember] Changing the office door code: **tell everyone and confirm they all got in** with the new code before you disable the old one.
+
+#### How it works
+- Dual credentials (two active API keys / DB users) make rotation zero-downtime.
+- Or the app fetches secrets at runtime with a short-lived cache (AWS Secrets Manager, Vault agent).
+
+> [!real] Revoking the old DB password immediately broke the nightly cron that nobody remembered.
+
+#### Senior follow-up
+**"Best practice?"** Short-lived, dynamic credentials (Vault DB secrets, IAM roles) instead of long-lived static ones.
 
 #### Practice task
-List the observation you need before disabling the old credential on an API with four workers.
+What must you see before disabling the old credential?
 
-> [!check] Confirm successful authentication with the new credential from every live consumer, including background and scheduled workers.
+> [!check] Successful auth with the new credential from every consumer, including cron and background workers.
 
 ## Servers & Networking
 
-### Nginx logs a one-second request, but the app logs only 50 ms of work. Where else could time go? {mid, hot, id=147zak}
-Compare request time with upstream connect, header and response timing. Inspect buffering, queues and client transfer duration. A fast handler can finish while Nginx is still sending a large response to a slow client.
+### Nginx says 1 s, the app says 50 ms. Where did the time go? {mid, hot, id=147zak}
+**Short answer:** Compare `$request_time` with `$upstream_connect_time` / `$upstream_response_time`. The gap is often **sending a big response to a slow client**, buffering, or queueing for an app worker.
+
+> [!remember] The chef plated in 50 seconds, but the **waiter walked it to a table across town**.
+
+#### How it works
+- `log_format` with upstream timings + `$body_bytes_sent`.
+- Slow client + large download = long `request_time`, short upstream time.
+
+> [!real] Large CSV exports looked "slow" in Nginx logs, but only mobile users on 3G were affected.
+
+#### Senior follow-up
+**"Fix?"** gzip/brotli, a CDN for big files, signed S3 URLs, and smaller payloads.
 
 #### Practice task
-A trace shows a fast upstream response and a slow total only on large downloads. Which measurement comes next?
+Upstream is fast, total is slow, only on big downloads. What's next?
 
-> [!check] Compare bytes sent and transfer duration by client or network, alongside upstream timing.
+> [!check] Compare bytes sent and transfer time by client or network.
 
-### A page loads slowly only on the first visit. How do you separate connection setup from server work? {mid, hot, id=c3agfc}
-Inspect the browser waterfall for DNS, connection, TLS, waiting for the first byte and body transfer. A warm connection can reuse setup. Compare equivalent cache conditions so content caching does not hide the cause.
+### Why is the first page visit slow? {mid, hot, id=c3agfc}
+**Short answer:** A new connection costs **DNS + TCP + TLS handshakes** before any request. Later requests reuse the connection. Read the DevTools waterfall: DNS, Connect, SSL, **TTFB** (server time), Download.
 
-#### Practice task
-First visit spends 200 ms in TLS and 40 ms waiting for a byte. Which interval should shrink with connection reuse?
+> [!remember] The first phone call needs **finding the number, dialling, and "who's this?"**. Later calls on the same line go straight to talking.
 
-> [!check] The new handshake cost can disappear. Server processing may still take about 40 ms.
+#### How it works
+- Fixes: CDN near users, HTTP/2 or HTTP/3, TLS 1.3, keep-alive, `preconnect` hints.
+- TTFB = server work + network latency.
 
-### The proxy sometimes returns 502, sometimes 504. How would you distinguish them during an incident? {mid, id=1ck51p}
-Inspect upstream details. A 502 points to an invalid or failed upstream exchange, such as a reset. A 504 means a gateway timeout. A 503 can signal unavailable capacity. Correlate logs before assigning a root cause.
+> [!real] Users in India hitting a US-only server: 600 ms just in handshakes. A CDN edge cut that to ~80 ms.
 
-#### Practice task
-Classify an upstream connection reset and an upstream that never sends headers before the deadline.
-
-> [!check] A proxy commonly reports 502 for the reset and 504 for the timeout. Confirm its configured mappings.
-
-### A Linux host reports "no space left" with gigabytes free. Which resource could be exhausted? {basic, id=14k6po}
-Check the target mount with `df -h` and `df -i`. Many tiny files can exhaust inodes while data blocks remain free. Find which producer is creating files and apply a retention policy.
+#### Senior follow-up
+**"HTTP/3?"** QUIC over UDP: fewer round trips and no TCP head-of-line blocking.
 
 #### Practice task
-Cache entries each use a new file. Bytes are 40% used and inodes 100%. Would compressing each file fix new-file creation?
+200 ms TLS, 40 ms wait. What shrinks with connection reuse?
 
-> [!check] No. Reduce file count or provide inode capacity, then verify that new files can be created.
+> [!check] The 200 ms TLS. The ~40 ms server wait stays.
+
+### 502 vs 503 vs 504? {mid, id=1ck51p}
+**Short answer:**
+- **502 Bad Gateway**: the upstream gave an **invalid answer or reset** (crashed, refused).
+- **503 Unavailable**: no capacity or maintenance.
+- **504 Gateway Timeout**: the upstream **didn't answer in time**.
+
+> [!remember] Calling a shop. **502**: someone picks up and **hangs up** or talks nonsense. **504**: it **rings and rings**. **503**: a recorded "we're closed".
+
+#### How it works
+- 502 → check if the app is running, the port, the socket, crashes (php-fpm down).
+- 504 → slow queries or APIs, `proxy_read_timeout`.
+
+> [!real] PHP-FPM out of workers → 502/504 depending on whether connections were refused or queued until timeout.
+
+#### Senior follow-up
+**"Raise the timeout?"** Rarely the fix. Find why the upstream is slow.
+
+#### Practice task
+Classify an upstream reset vs no headers before the deadline.
+
+> [!check] 502 and 504.
+
+### "No space left on device", but `df` shows free space. Why? {basic, id=14k6po}
+**Short answer:** You ran out of **inodes** (file-count slots), not bytes. Check `df -i`. Millions of tiny files (sessions, cache) cause it. Another cause: **deleted files still held open** (`lsof +L1`).
+
+> [!remember] A car park with **empty space but no numbered bays left**. You can't park another car.
+
+#### How it works
+- Find the culprit: `find /var -xdev -type f | cut -d/ -f2-3 | sort | uniq -c | sort -n`.
+- Fix: retention or cleanup, or fewer, bigger files.
+
+> [!real] PHP file sessions without garbage collection filled every inode on a server.
+
+#### Senior follow-up
+**"Docker hosts?"** `docker system prune` for images and volumes. Log rotation for container logs.
+
+#### Practice task
+40% bytes, 100% inodes. Does compressing files help?
+
+> [!check] No. You need fewer files.
 
 ## Cloud & Kubernetes
 
-### A photo upload needs a preview, but resizing slows the API. How would you split it on AWS? {mid, hot, id=1qzdyx}
-Store the original in S3, queue a resize request and let a worker produce a thumbnail. Acknowledge the upload once durably stored under the agreed contract. Make repeated work on the same version safe.
+### Design image upload with thumbnails on AWS. {mid, hot, id=1qzdyx}
+**Short answer:** Client uploads to **S3 via a pre-signed URL** → S3 event → **SQS** → worker/Lambda resizes → saves the thumbnail. The API stays fast. Make processing **idempotent**.
+
+> [!remember] Drop a film at the **photo lab counter** and get a receipt. Developing happens **in the back**. You collect prints later.
+
+#### How it works
+- Pre-signed URL = the file never passes through your API servers.
+- Thumbnail key = `{key}/{versionId}/{w}x{h}.webp`, so duplicates overwrite the same thing.
+- DLQ for images that fail repeatedly.
+
+> [!real] The standard pattern at almost every SaaS with user media. CloudFront serves the results.
+
+#### Senior follow-up
+**"Security?"** Limit content type and size in the pre-signed policy. Scan uploads. Keep the bucket private.
 
 #### Practice task
-The same object-created event arrives twice, and tomorrow the photo is replaced. Choose the thumbnail identity.
+The same event arrives twice, and tomorrow the photo is replaced. Thumbnail identity?
 
-> [!check] Include the object key, source version and transformation spec. Duplicate deliveries converge while a replacement produces a distinct thumbnail.
+> [!check] Key + version + size spec. Duplicates converge, and a replacement gets a new thumbnail.
 
-### A Kubernetes rollout has running Pods but no traffic reaches them. Which link would you inspect? {mid, id=t46728}
-Follow ingress routing to the Service, then inspect selected ready endpoints and target ports. A Running Pod can still fail readiness or have labels that do not match the Service selector.
+### Pods are running but get no traffic. What do you check? {mid, id=t46728}
+**Short answer:** Follow the chain **Ingress → Service → Endpoints → Pod**. Usually the **Service selector doesn't match the pod labels**, the pod **isn't Ready**, or the **targetPort** is wrong.
+
+> [!remember] Mail isn't arriving: check the **street sign (Ingress)**, the **house number (Service selector)**, and whether **anyone's home (readiness)**.
+
+#### How it works
+```bash
+kubectl get endpoints orders        # empty = selector/readiness issue
+kubectl describe svc orders
+kubectl get pods --show-labels
+```
+
+> [!real] A Helm change set `app: orders-v2` and the Service still selected `app: orders`, so there were zero endpoints.
+
+#### Senior follow-up
+**"Requests vs limits?"** Requests = scheduling guarantees. Limits = caps (CPU throttling, memory OOMKill).
 
 #### Practice task
-Two ready Pods have app=orders-v2 but the Service selects app=orders. Predict the endpoint set.
+Pods have `app=orders-v2`, the Service selects `app=orders`. Endpoints?
 
-> [!check] Neither Pod matches. Correct labels or selectors to include the intended release and verify ready endpoints appear.
+> [!check] None.
 
-### Adding web replicas barely changes throughput. When would scaling up or out help? {basic, hot, id=1k83rm}
-Identify the saturated resource. More stateless replicas help when work can spread and downstream capacity exists. A single hot database row serializes updates regardless of web replica count. Measure waiting time at each tier.
+### Vertical vs horizontal scaling — why didn't more replicas help? {basic, hot, id=1k83rm}
+**Short answer:** **Scale up** = a bigger machine. **Scale out** = more machines. Both help only if **that tier** is the bottleneck. If everyone waits on one DB row or a DB at 100% CPU, more web pods don't help, and can make it worse.
+
+> [!remember] Hiring **more cashiers** doesn't help if everyone's waiting for **the only card machine**.
+
+#### How it works
+- Find the saturated resource: CPU, memory, connections, locks, I/O.
+- Stateless web scales out easily. Databases usually scale up, then use replicas or shards.
+
+> [!real] Ten more pods didn't help a checkout updating one "global counter" row on every order.
+
+#### Senior follow-up
+**"Autoscaling metric?"** CPU for compute-bound services. Queue depth or request latency for I/O-bound workers (KEDA).
 
 #### Practice task
-Compare two traces, one dominated by web CPU and one by lock wait on one row. Which benefits from more web replicas?
+Trace 1: web CPU bound. Trace 2: lock wait on one row. Which benefits from replicas?
 
-> [!check] The CPU-bound tier may benefit. The lock-bound workload needs shorter contention, a different write design or reduced demand.
+> [!check] Trace 1. Trace 2 needs a write redesign.
 
 ## Monitoring
 
-### A 5% canary looks healthy on the service-wide graph. Would you promote it? {senior}
-Compare the canary with the old release on the same route, region and traffic mix. A small rollout can fail badly while the overall success rate barely moves. Check sample size and stop the rollout when the canary exceeds the agreed error budget.
+### How do you evaluate a canary release? {senior, id=16sct0}
+**Short answer:** Compare **canary vs baseline side by side** (same routes, regions, time). A 5% canary's errors are **diluted** in global graphs. Set automatic rollback thresholds.
+
+> [!remember] One **bad apple** in a crate of 20 barely changes the crate's average. **Look at the apple.**
+
+#### How it works
+- Split metrics by `version` label.
+- Tools: Argo Rollouts / Flagger with automated analysis.
+
+> [!real] Old: 19/9,500 errors = 0.2%. Canary: 10/500 = **2%**. Combined: 0.29%, which "looks fine".
+
+#### Senior follow-up
+**"Sample size?"** Too little traffic means noisy results. Run longer or route more traffic before deciding.
 
 #### Practice task
-The old release handled 9,500 requests with 19 errors. The canary handled 500 with 10 errors. Calculate both error rates and decide whether to promote if the release limit is 0.5%.
+The limit is 0.5%. Promote?
 
-> [!check] The old version failed 0.2% of requests. The canary failed 2%. The combined rate is just 0.29%, which hides the regression. Pause promotion and investigate the canary errors.
+> [!check] No. The canary is at 2%. Pause and investigate.
 
-### Your hosts are green while customers cannot check out. What should page the on-call engineer? {mid, hot, id=etplom}
-Measure the customer outcome, such as the rate of successful valid checkout attempts and their latency. Alert on sustained harm or rapid error-budget burn. Use host metrics and traces to diagnose the alert.
+### What should page the on-call engineer? {mid, hot, id=etplom}
+**Short answer:** **Symptoms customers feel** (SLOs): checkout success rate, latency p99, error-budget burn. CPU and memory are for **diagnosis**, not paging.
+
+> [!remember] A smoke alarm should go off for **smoke in the house**, not because the **oven is warm**.
+
+#### How it works
+- SLI (what you measure) → SLO (target, e.g. 99.9%) → error budget (allowed failure).
+- Alert on burn rate (fast burn = page, slow burn = ticket).
+- Golden signals: latency, traffic, errors, saturation.
+
+> [!real] Every server was green while the payment provider returned "unavailable" with HTTP 200. Only a business metric caught it.
+
+#### Senior follow-up
+**"Alert fatigue?"** Every page must be actionable. Delete or downgrade the noisy ones.
 
 #### Practice task
-All requests return HTTP 200 but the body says payment unavailable. Design a signal that detects this failure.
+Everything returns 200, but the body says "payment unavailable". What signal catches it?
 
-> [!check] Count successful business outcomes against eligible attempts, with a reason for unsuccessful checkouts. CPU and HTTP status alone miss it.
+> [!check] Successful checkouts ÷ valid attempts, with failure reasons.

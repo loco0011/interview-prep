@@ -40,6 +40,8 @@ const CALLOUTS = {
   warn: 'Watch out',
   key: 'Key point',
   note: 'Note',
+  remember: 'Remember it like this',
+  real: 'In the real world',
 };
 
 function isBlockStart(l) {

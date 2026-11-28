@@ -3,222 +3,537 @@ id: laravel
 title: Laravel
 short: Laravel
 color: #ef4444
-blurb: Trace a Laravel request, fix repeated Eloquent queries and decide when a queue job can safely run.
+blurb: Request lifecycle, Eloquent, queues, auth and caching — each with a picture you won't forget.
 ---
 
 ## Cheatsheet
-- If query count grows with the page size, inspect relationship loading.
-- Write business changes inside the transaction and dispatch dependent work after commit.
-- In a long-lived worker, keep tenant and user state scoped to one request.
+- **Request = airport:** route → middleware (security) → Form Request (passport check) → controller (the gate).
+- **N+1 = a waiter fetching one plate at a time.** Fix it with `with()`.
+- **Bind in `register()`, use in `boot()`.**
+- **Dispatch jobs `afterCommit()`**, or the worker may look for an order that doesn't exist yet.
+- **Octane workers are long-lived:** no user state in singletons or statics.
+- **`$fillable` is a guest list.** Never `update($request->all())`.
 
 ## Architecture
 
-### An authenticated Laravel request returns 403 before the controller logs anything. Where do you look? {mid, hot, id=huaog5}
-Follow the request through route matching, middleware and Form Request authorization. Any of those access checks can finish the response before controller code runs. Inspect the matched route and its middleware first.
+### Explain the Laravel request lifecycle. Where can a 403 happen before your controller runs? {mid, hot, id=huaog5}
+**Short answer:** `public/index.php` → HTTP Kernel → global middleware → route match → route middleware (`auth`, `can:`) → Form Request `authorize()` → controller. Any of these can return early.
+
+> [!remember] An **airport**: check-in (global middleware), security (`auth`), passport control (`can:`/policy), boarding pass check (Form Request) — and only then the plane (controller).
+
+#### How it works
+- `php artisan route:list -v` shows each route's middleware.
+- `FormRequest::authorize()` returning `false` gives a 403 before validation even runs.
+- A policy called via `can:update,project` middleware rejects before the controller.
+
+> [!real] "My controller `Log::info` never prints" almost always means middleware or a Form Request rejected the request first.
+
+#### Senior follow-up
+**"Where should authorization live?"** In policies (one per model), called from middleware, Form Requests or `$this->authorize()`. Never only in the UI.
 
 #### Practice task
-Trace a signed-in user editing another team's project. Mark the earliest point that can reject that specific edit.
+A logged-in user edits another team's project. What's the earliest point that can reject it?
 
-> [!check] Once both user and project are known, a policy invoked by middleware or Form Request authorization can deny the edit.
+> [!check] Once the user and project are both known (route model binding), the policy via `can:` middleware or the Form Request can deny it.
 
-### How would you test checkout without contacting the shipping provider? {mid, hot, id=1l9ihr}
-Inject a shipping interface into checkout and bind the production adapter in the service container. The test binds a fake that returns a known quote or times out. The checkout logic uses the same contract in both cases.
+### How do you test checkout without calling the real shipping API? {mid, hot, id=1l9ihr}
+**Short answer:** Depend on an **interface** (`ShippingQuotes`), bind the real adapter in the container, and swap in a fake in tests with `$this->app->instance()` or `Http::fake()`.
 
-#### Practice task
-Make the fake return a timeout. What should the test assert about the order total?
+> [!remember] A **flight simulator**: same cockpit (interface), fake sky (fake adapter). The pilot (checkout code) can't tell the difference.
 
-> [!check] The total follows the explicit checkout policy, such as keeping the order pending until a quote is available. A timeout must never silently become free shipping.
+#### How it works
+```php
+$this->app->bind(ShippingQuotes::class, FakeShipping::class);
+Http::fake(['api.shipper.com/*' => Http::response(['rate' => 499])]);
+Http::preventStrayRequests(); // fail if anything calls the real network
+```
 
-### A package resolves a dependency before another provider registers it. Where should the setup move? {mid, id=1qgbu1}
-Register container bindings in `register()`. Put setup that relies on other providers' registered services in `boot()`. Resolving collaborators while registering a provider couples it to registration order.
+> [!real] Teams test timeouts with `Http::fake(fn () => throw new ConnectionException())` to prove checkout doesn't give free shipping on error.
 
-#### Practice task
-Place a tax-client binding and a listener that consumes it into the two provider methods.
-
-> [!check] Bind the client in register. Install the listener in boot after bindings are available.
-
-### A controller calls `Storage` directly. How do you verify an avatar upload in a feature test? {mid, id=1fdg4p}
-Laravel facades resolve services through the container. Use `Storage::fake` for the configured disk, send the request, and check that the database path points to a file on that disk.
+#### Senior follow-up
+**"Mocks vs fakes?"** Fakes (a working in-memory version) make tests less brittle than mocks that assert every method call.
 
 #### Practice task
-Submit an invalid image before trying a valid one. What side effects should each case produce?
+The fake times out. What should the test assert about the total?
 
-> [!check] The invalid request creates no avatar file or saved path. A valid request produces a path that exists on the fake disk.
+> [!check] It follows the policy you defined (for example the order stays pending). It must never silently charge zero shipping.
 
-### A tenant header selects the company workspace. When should middleware trust it? {basic, hot, id=1e6h3u}
-Treat the header as a requested workspace. Authenticate first, verify membership, then establish tenant context before tenant-scoped queries run. Clear request-scoped state when the request ends.
+### `register()` vs `boot()` in a service provider? {mid, id=1qgbu1}
+**Short answer:** `register()` only **binds** things into the container. `boot()` runs after **all** providers are registered, so that's where you **use** other services (listeners, routes, macros).
+
+> [!remember] `register()` is **everyone putting their tools on the table**. `boot()` is **starting work**. Don't grab a tool before everyone has put theirs down.
+
+#### How it works
+- Resolving another service inside `register()` can fail if that provider hasn't registered yet.
+- Put `Event::listen`, `Gate::define`, view composers and `Model::preventLazyLoading()` in `boot()`.
+
+> [!real] "Target class [TaxClient] does not exist" errors after adding a package often come from resolving in `register()`.
+
+#### Senior follow-up
+**"Deferred providers?"** Implement `DeferrableProvider` so a provider only loads when its binding is requested. That saves boot time.
 
 #### Practice task
-Sketch the middleware order for a user who belongs only to company A and requests company B.
+Where do the tax-client binding and the listener that uses it go?
 
-> [!check] Authentication succeeds, membership fails, and the request ends before any B records are returned.
+> [!check] Binding in `register()`, listener in `boot()`.
+
+### How do facades work, and how do you test a `Storage` upload? {mid, id=1fdg4p}
+**Short answer:** A facade is a static-looking proxy that resolves a real object from the container. That's why `Storage::fake('s3')` can swap it for an in-memory disk in tests.
+
+> [!remember] A facade is a **TV remote**. It looks like it does everything itself, but it just signals the real TV (the container object). Swap the TV and the remote still works.
+
+#### How it works
+```php
+Storage::fake('avatars');
+$this->post('/avatar', ['avatar' => UploadedFile::fake()->image('me.jpg')]);
+Storage::disk('avatars')->assertExists($user->fresh()->avatar_path);
+```
+
+> [!real] Upload tests run in milliseconds with no S3 bucket and no cleanup.
+
+#### Senior follow-up
+**"Facades vs injection?"** Both are testable. Constructor injection makes dependencies visible, which helps in large domain classes.
+
+#### Practice task
+Send an invalid image, then a valid one. What side effects should each have?
+
+> [!check] Invalid: no file and no saved path. Valid: a saved path that exists on the fake disk.
+
+### How do you safely implement multi-tenancy from a tenant header or subdomain? {basic, hot, id=1e6h3u}
+**Short answer:** Treat the header as a **request**, not a fact. Authenticate → verify the user **belongs** to that tenant → set tenant context → then run tenant-scoped queries.
+
+> [!remember] Saying "I'm from company B" at reception doesn't get you into B's office. Reception **checks your badge** first.
+
+#### How it works
+- Middleware: `abort_unless($user->tenants()->whereKey($id)->exists(), 403)`.
+- A global scope adds `where tenant_id = ?` to every tenant model.
+- Reset the tenant context after each request (critical in Octane and queues).
+
+> [!real] Packages like stancl/tenancy and Spatie multitenancy follow this pattern. Cross-tenant data leaks are among the worst SaaS incidents.
+
+#### Senior follow-up
+**"Queued jobs?"** Store the `tenant_id` in the job payload and re-establish the context in `handle()`.
+
+#### Practice task
+A user in company A requests company B. Sketch the middleware flow.
+
+> [!check] Authentication passes, the membership check fails, and the response ends before any B data is queried.
 
 ## Eloquent & Database
 
-### A page of 50 orders issues 51 queries. How would you prove the fix? {mid, hot, id=iemqnv}
-The first query loads orders and the template lazily loads one customer per row. Eager-load `with('customer')` before pagination, then compare repeated SQL and query counts as page size grows.
+### What is the N+1 problem and how do you prove you fixed it? {mid, hot, id=iemqnv}
+**Short answer:** 1 query for the list plus 1 per row for a relation. Fix it with eager loading: `Order::with('customer')->paginate(50)`. Prove it by counting queries at page size 5 vs 50. The count should stay the same.
+
+> [!remember] A waiter brings 50 plates **one trip each**. Eager loading is one trip with a **trolley**.
+
+#### How it works
+- `with()` runs 2 queries: orders + `WHERE id IN (...)` for customers.
+- `Model::preventLazyLoading(! app()->isProduction())` throws on N+1 in development.
+- Debugbar/Telescope shows duplicate queries.
+
+> [!real] An orders admin page went from 51 queries / 600 ms to 2 queries / 40 ms with one `with()`.
+
+#### Senior follow-up
+**"Counts too?"** Use `withCount('items')` instead of `$order->items->count()` per row.
 
 #### Practice task
-Render 5 orders, then 50, excluding paginator count and unrelated queries. Predict counts for a simple belongs-to relation.
+Render 5 orders, then 50. Predict the query counts with lazy vs eager loading.
 
-> [!check] Lazy loading can grow from 6 to 51. Eager loading typically keeps both runs at two queries.
+> [!check] Lazy: 6 → 51. Eager: 2 → 2.
 
-### A profile update contains `is_admin`. How do you keep that field out of the write? {basic, hot, id=1fcnj4}
-Pass only validated, explicitly allowed profile attributes into the update. Set model mass-assignment rules as a second boundary. Granting a role belongs to a separately authorized operation.
+### What is mass assignment, and how do you stop a user setting `is_admin`? {basic, hot, id=1fcnj4}
+**Short answer:** Mass assignment fills many attributes from an array. Pass **only validated, allowed fields** (`$request->validated()`) and use `$fillable` as a second guard. Changing a role is a separate, authorised action.
 
-#### Practice task
-Submit a valid display name together with a role change as an ordinary user. What should persist?
+> [!remember] `$fillable` is a **guest list** at a party. `is_admin` isn't on the list, so it's not getting in, however it's dressed.
 
-> [!check] Depending on validation policy, the request is rejected or only the name changes. The stored role stays the same.
+#### How it works
+```php
+$user->update($request->validated()); // validated() has only rules you declared
+// never: $user->update($request->all());
+```
 
-### Where should a team member's role go if it differs across teams? {mid, hot, id=hid6v6}
-The role belongs to the membership. Use a many-to-many relationship with a role on the pivot record and enforce uniqueness on the user/team pair. Load pivot data when displaying the roster.
+> [!real] GitHub's 2012 mass-assignment incident (in Rails) let a user add their key to any repo. It's the classic example.
 
-#### Practice task
-Model Lee as an editor on Red and a viewer on Blue. Which record changes when Red promotes Lee?
-
-> [!check] Only the Red membership changes. The user record and Blue membership keep their values.
-
-### An API sends a feature flag as a JSON string. Where should its type become consistent? {basic, id=1fb8xl}
-Validate the input representation first. Use an Eloquent boolean cast for the stored flag and an API Resource for the response. Blindly treating arbitrary strings as PHP booleans makes the string "false" surprising.
+#### Senior follow-up
+**"`$guarded = []`?"** Fine only if every write uses validated input. It removes your second line of defence.
 
 #### Practice task
-Submit the two inputs your contract accepts for off, then inspect the serialized response.
+A normal user submits a name plus `is_admin=1`. What persists?
 
-> [!check] Both accepted off values should store the same flag and serialize as the JSON boolean false.
+> [!check] The name only (or the request is rejected). The role stays unchanged.
 
-### A support report needs archived orders, while the storefront hides them. How should scopes work? {mid, id=bmc1hj}
-Use a global scope for the default exclusion, and remove only the archive scope in the authorized report. Keep tenant scoping in force. A local scope is a better fit for optional filters like overdue.
+### Where do you store a user's role if it differs per team? {mid, hot, id=hid6v6}
+**Short answer:** On the **pivot**, the membership between user and team. Use `belongsToMany(Team::class)->withPivot('role')` with a unique `(user_id, team_id)`.
 
-#### Practice task
-Write a fixture with active and archived orders in two tenants. Which rows should tenant A's support report see?
+> [!remember] Your **job title belongs to the employment contract**, not to you. You can be a manager at one company and a consultant at another.
 
-> [!check] Both statuses from A and zero rows from B.
+#### How it works
+- `$user->teams()->updateExistingPivot($teamId, ['role' => 'admin'])`.
+- Use a custom pivot model (`->using(Membership::class)`) when the membership has behaviour.
 
-### A job marks a million pending rows done. Why can offset-based chunking skip work? {senior, hot, id=14xhmf}
-As rows leave the pending set, later offsets shift. Iterate by an indexed, stable ID with `chunkById` and checkpoint completed work. Define whether rows arriving during the run belong to this batch.
+> [!real] Slack/GitHub-style apps: owner in one workspace, guest in another.
 
-#### Practice task
-Use pending IDs 1–6 and a chunk of two. Mark 1 and 2 done, then apply offset two to the remaining set.
-
-> [!check] Offset two selects 5 and 6, skipping 3 and 4. A cursor after ID 2 resumes at 3.
-
-### Two checkout requests both see one seat left. Where does `lockForUpdate` belong? {senior, hot, id=1cthzl}
-Open a transaction, lock the seat row, check availability under the lock and write the reservation before committing. Keep remote payment calls outside the locked interval.
+#### Senior follow-up
+**"When is the pivot its own model?"** When it has its own lifecycle (invited_at, invited_by, status). Then make it a full `Membership` entity.
 
 #### Practice task
-Walk two transactions through the same seat. What should the second observe after the first commits?
+Lee is an editor on Red and a viewer on Blue. Red promotes Lee. What changes?
 
-> [!check] It obtains the lock and sees the updated reservation, then returns an unavailable outcome.
+> [!check] Only the Red membership row. The user and the Blue membership are untouched.
 
-### How would you release a required shipping-zone field while older Laravel instances still write orders? {basic, id=nhmi24}
-Add a compatible nullable column, deploy code that writes it, backfill existing rows, then enforce the constraint after old writers drain. Use factories for edge cases and a migration for the schema change.
+### How do casts and API Resources keep types consistent? {basic, id=1fb8xl}
+**Short answer:** **Validate** the input (`'enabled' => 'boolean'`), **cast** in the model (`'enabled' => 'boolean'`), and **shape** the output with an API Resource. Then the database and JSON always agree.
+
+> [!remember] Input customs (validation) → storage label (cast) → shop window (Resource). Three checkpoints, one truth.
+
+#### How it works
+- PHP treats the string `"false"` as `true`. Never trust raw strings as booleans.
+- Casts: `'meta' => 'array'`, `'paid_at' => 'datetime'`, `'status' => OrderStatus::class` (an enum).
+
+> [!real] Mobile apps crash when one endpoint returns `"1"` and another `true` for the same flag.
+
+#### Senior follow-up
+**"Custom casts?"** Implement `CastsAttributes` for value objects such as `Money`.
 
 #### Practice task
-A backfill finishes while an old worker still inserts nulls. Identify the missing deployment checkpoint.
+Submit both accepted "off" values. What does the response show?
 
-> [!check] Drain or upgrade that writer, recheck and repair remaining nulls, then enforce the constraint.
+> [!check] Both store the same value and serialize as JSON `false`.
+
+### Global scope vs local scope — when do you use each? {mid, id=bmc1hj}
+**Short answer:** **Global** scope = a default filter applied to every query (hide archived, tenant). **Local** scope = an optional filter you call (`->overdue()`). Remove a global scope only where explicitly allowed.
+
+> [!remember] A global scope is the **default dress code** for everyone. A local scope is **an outfit you pick** when you want it.
+
+#### How it works
+```php
+Order::withoutGlobalScope(ArchivedScope::class)->get(); // support report only
+Order::overdue()->get();                                  // local: scopeOverdue()
+```
+- **Never** remove the tenant scope with `withoutGlobalScopes()` (all of them).
+
+> [!real] `SoftDeletes` is a built-in global scope. `withTrashed()` removes it for admin restore screens.
+
+#### Senior follow-up
+**"Pitfall?"** Global scopes are invisible in code reviews. Name them clearly and test both cases.
+
+#### Practice task
+Active and archived orders exist in two tenants. What does tenant A's support report see?
+
+> [!check] All of A's orders (both statuses), and zero rows from B.
+
+### Why can `chunk()` skip rows when updating them, and what do you use instead? {senior, hot, id=14xhmf}
+**Short answer:** `chunk()` uses OFFSET. If you update rows so they **leave** the filtered set, the next offset skips rows. Use `chunkById()` (`WHERE id > last_id`) or `lazyById()`.
+
+> [!remember] Reading page 2 of a list while **tearing out the pages you've read**. Page 2 is now what used to be page 3.
+
+#### How it works
+- `chunkById(1000, fn ($rows) => ...)` keeps a stable cursor on the primary key.
+- For huge jobs, store the last processed ID so a crash resumes from there.
+
+> [!real] A "mark 1M notifications sent" job only processed half the rows. Classic offset drift.
+
+#### Senior follow-up
+**"Fastest way?"** If no per-row logic is needed, run a single `UPDATE ... WHERE` in batches by ID range. No models are loaded.
+
+#### Practice task
+Pending IDs are 1–6 with chunk size 2. Mark 1, 2 done, then take offset 2 of what's left.
+
+> [!check] Offset 2 picks 5 and 6, so 3 and 4 are skipped. A cursor after ID 2 continues at 3.
+
+### Two users buy the last seat at the same time. How do you prevent double booking? {senior, hot, id=1cthzl}
+**Short answer:** `DB::transaction()` + `lockForUpdate()` on the seat row → check availability → write the reservation → commit. The second request waits, then sees it's taken.
+
+> [!remember] A **single fitting-room key**: whoever holds it goes in. The other waits outside, then finds the room occupied.
+
+#### How it works
+```php
+DB::transaction(function () use ($id) {
+    $seat = Seat::whereKey($id)->lockForUpdate()->firstOrFail();
+    abort_if($seat->reserved_at, 409);
+    $seat->update(['reserved_at' => now(), 'user_id' => auth()->id()]);
+});
+```
+- Keep **payment calls out** of the lock. Short locks keep throughput high.
+- Alternative: an atomic `UPDATE seats SET user_id=? WHERE id=? AND user_id IS NULL`, then check affected rows.
+
+> [!real] Ticketing and flash sales use this or a Redis lock plus a DB unique constraint as the final guard.
+
+#### Senior follow-up
+**"Deadlocks?"** Lock rows in a consistent order (sorted IDs) and retry on deadlock errors. `DB::transaction($fn, 3)` retries.
+
+#### Practice task
+Walk two transactions through the same seat.
+
+> [!check] The second waits for the lock, then sees it's reserved and returns "unavailable".
+
+### How do you add a required column with zero downtime? {basic, id=nhmi24}
+**Short answer:** **Expand → migrate → contract.** Add it nullable → deploy code that writes it → backfill → stop old writers → make it `NOT NULL`.
+
+> [!remember] Renovating a bridge while traffic flows: build the new lane, move cars over, **then** close the old one.
+
+#### How it works
+1. Migration: `$table->string('zone')->nullable();`
+2. Deploy: new code writes `zone`.
+3. Job: backfill old rows in ID batches.
+4. Once all old instances and workers are gone: `->nullable(false)->change()`.
+
+> [!real] Making a column required in one deploy breaks old pods still inserting without it, so you get 500s during rollout.
+
+#### Senior follow-up
+**"Big tables in MySQL?"** Check whether the DDL is online (`ALGORITHM=INPLACE/INSTANT`) or use gh-ost / pt-online-schema-change.
+
+#### Practice task
+The backfill finishes, but an old worker still inserts nulls. What's missing?
+
+> [!check] Drain or upgrade the old worker, re-run the backfill for new nulls, then add the constraint.
 
 ## Queues, Events & Jobs
 
-### A queued receipt sometimes cannot find the order that dispatched it. How do you fix the race? {mid, hot, id=1r78d3}
-A fast worker may run before the database commits. Dispatch the job with `afterCommit()`. If losing a message between commit and publication is unacceptable, save a pending job record alongside the order and have a worker publish it. [Laravel queues and transactions](https://laravel.com/docs/12.x/queues#jobs-and-database-transactions)
+### A queued job can't find the order that dispatched it. Why? {mid, hot, id=1r78d3}
+**Short answer:** The job ran **before the transaction committed**. Use `->afterCommit()` (or `after_commit => true` in the queue config). For "never lose it", use an outbox. [Laravel docs](https://laravel.com/docs/12.x/queues#jobs-and-database-transactions)
+
+> [!remember] Sending the courier to pick up a parcel **before you've finished packing it**. They arrive and find nothing.
+
+#### How it works
+- The worker reads the DB through a different connection, so it can't see uncommitted rows.
+- `afterCommit` holds dispatch until commit. If rolled back, it's never sent.
+
+> [!real] Intermittent `ModelNotFoundException` in a `SendReceipt` job that only happens under load. A classic race.
+
+#### Senior follow-up
+**"What if the app crashes between commit and dispatch?"** The job is lost. An outbox row written inside the transaction closes that gap.
 
 #### Practice task
-Compare a transaction rollback and a crash just after commit. Which failure does after-commit dispatch address?
+Compare a rollback vs a crash right after commit. Which does `afterCommit` solve?
 
-> [!check] Rollback should produce no job. A crash after commit can still interrupt publication, which is the gap an outbox covers.
+> [!check] Rollback: correctly, no job. Crash after commit: the job may be lost, and that's the outbox's job.
 
-### An invoice email goes missing after a bulk order update. Would you rely on a model observer? {mid, id=1658ay}
-Eloquent mass updates can bypass per-model events. Make the business transition explicit, record which invoices need delivery and let a retryable listener or worker deliver them.
+### Why might a model observer not fire? {mid, id=1658ay}
+**Short answer:** Mass updates (`Order::where(...)->update()`) run one SQL query. **No models are loaded, so no events fire.** Don't hide critical business actions in observers.
+
+> [!remember] An observer is a **doorbell**. A bulk update climbs through the window, so no ring.
+
+#### How it works
+- Events fire only on `$model->save()/update()/delete()` of loaded models.
+- Make important transitions explicit: `$order->markShipped()` dispatches `OrderShipped`.
+
+> [!real] Admin "bulk ship" skipped every invoice email because it used a query-builder update.
+
+#### Senior follow-up
+**"Recovery?"** Store a durable "invoice pending" record per order and let a job send unsent ones.
 
 #### Practice task
-Ship three orders using one bulk update. What evidence would let you recover a missing email?
+Three orders are shipped via one bulk update. What lets you recover the missing emails?
 
-> [!check] A durable delivery record linked to each shipped order identifies pending work independently of model hooks.
+> [!check] A per-order delivery record that a retrying job can find.
 
-### A scheduled report now runs three times after scaling the app. How would you coordinate it? {basic, id=ut6zeb}
-Elect one scheduler for that run using `onOneServer()` with a supported shared lock store. Use `withoutOverlapping()` if the previous run can still be active. Give the report a unique period key as a final safeguard.
+### A scheduled task runs 3 times after scaling to 3 servers. Fix? {basic, id=ut6zeb}
+**Short answer:** `->onOneServer()` (needs a shared cache lock: Redis, DB or Memcached) so only one server runs it. Add `->withoutOverlapping()` if a run can last longer than the interval.
+
+> [!remember] Three alarm clocks in three rooms: everyone gets up. `onOneServer` = **one shared alarm**.
+
+#### How it works
+- `onOneServer` picks one host per scheduled time.
+- `withoutOverlapping` blocks a new run while the previous one is still going.
+- Safety net: a unique key like `report:2026-11-28` so a duplicate run does nothing.
+
+> [!real] Three replicas sent customers three "daily summary" emails until someone added `onOneServer()`.
+
+#### Senior follow-up
+**"In Kubernetes?"** Run the scheduler as one dedicated CronJob or Deployment, not on every web pod.
 
 #### Practice task
-Two schedulers start at midnight while yesterday's report is still running. Name the two different lock purposes.
+Two schedulers start at midnight while yesterday's report still runs. Name the two locks.
 
-> [!check] Election chooses one host for today's trigger. An overlap lock prevents concurrent runs of the same task.
+> [!check] Single-server election (who runs today) and overlap prevention (don't run while the last one is active).
 
 ## Auth & Security
 
-### Your Laravel app serves a first-party SPA and partners needing delegated access. Which auth flows fit? {mid, hot, id=k24adf}
-For a first-party SPA on supported domains, Sanctum can use session cookies and CSRF protection. For partner apps acting with user consent and scoped grants, use an OAuth authorization server such as Passport.
+### Sanctum vs Passport — when do you use each? {mid, hot, id=k24adf}
+**Short answer:** **Sanctum** is for your own SPA (cookie session + CSRF) and simple API tokens for mobile apps. **Passport** is a full OAuth2 server, for third-party apps acting on behalf of users.
+
+> [!remember] Sanctum is **your house key** (for family). Passport is a **valet key** you hand to strangers, limited and revocable.
+
+#### How it works
+- SPA: `/sanctum/csrf-cookie` → login → cookie session. No tokens in localStorage.
+- Mobile: `$user->createToken('ios', ['orders:read'])`.
+- Partners: OAuth authorization code + PKCE, scopes, revocable grants.
+
+> [!real] "Login with YourApp" for partner integrations needs OAuth (Passport). Your own Vue/React frontend needs only Sanctum.
+
+#### Senior follow-up
+**"Revoke one partner?"** Revoke that client's tokens and grant. The user's SPA session continues.
 
 #### Practice task
-Sketch how a user can revoke one partner's access while staying signed into the SPA.
+A user revokes one partner but stays signed in. How?
 
-> [!check] Revoke that partner's grant and associated tokens while preserving the independent application session.
+> [!check] Delete that partner's grant and tokens. The SPA session is independent.
 
-### An editor can update some posts but cannot manage billing. Where should these rules live? {mid, id=1quo4a}
-Put per-post update rules in a Post policy and check them server-side on each write. A gate can express an account-wide billing ability. Hiding an edit button only changes the interface.
+### Gates vs policies? {mid, id=1quo4a}
+**Short answer:** **Policies** = rules about a **model** ("can update *this* post"). **Gates** = general abilities ("can manage billing"). Always check on the server.
+
+> [!remember] A policy is the **lock on each room**. A gate is **access to the building's control panel**.
+
+#### How it works
+```php
+Gate::define('manage-billing', fn (User $u) => $u->isOwner());
+$this->authorize('update', $post); // PostPolicy@update
+```
+- Hiding a button is UX, not security.
+
+> [!real] An editor in team A tried a direct `PUT /posts/{teamB-post}`. The policy blocked it even though the UI never showed the button.
+
+#### Senior follow-up
+**"`before()` in policies?"** Use it for super-admins, but log it. It bypasses all checks.
 
 #### Practice task
-Give an editor posts in teams A and B but membership only in A. Write the two expected update outcomes.
+An editor has posts in teams A and B but belongs only to A. Expected outcomes?
 
-> [!check] Allow the A edit if the role permits it and deny the B edit regardless of what the client displays.
+> [!check] Edit in A is allowed (if the role permits). Edit in B is denied.
 
-### A Blade preview displays customer comments. What must happen when a comment contains markup? {mid, hot, id=1fqfim}
-Render plain text with escaped Blade output. If the product allows formatting, sanitize to a deliberately limited HTML policy before rendering it as HTML. Keep browser-session writes behind CSRF checks.
+### How does Blade prevent XSS, and when is it unsafe? {mid, hot, id=1fqfim}
+**Short answer:** `{{ $x }}` escapes HTML (safe). `{!! $x !!}` prints raw (dangerous). For allowed formatting, **sanitize** with an allow-list (HTMLPurifier) before printing raw.
+
+> [!remember] `{{ }}` puts the text **behind glass**: you see it, it can't touch you. `{!! !!}` removes the glass.
+
+#### How it works
+- Escaping turns `<script>` into visible text.
+- Sanitize on output or on save, with a strict allow-list (b, i, a[href]).
+- CSRF (`@csrf`) protects state-changing forms, which is a different attack.
+
+> [!real] Stored XSS in a support-ticket comment can steal an admin's session. That's how many breaches start.
+
+#### Senior follow-up
+**"Defence in depth?"** Add a Content-Security-Policy header so inline scripts won't run even if escaping fails.
 
 #### Practice task
-Enter a comment containing a bold tag in a plain-text preview. What should appear on screen?
+The comment `<b>hi</b>` is shown in a plain-text preview. What appears?
 
-> [!check] The literal tag characters should be visible and the comment should be ordinary text.
+> [!check] The literal text `<b>hi</b>`, not bold.
 
 ## Performance & Caching
 
-### A Laravel page takes 900 ms, but PHP runs for only 50 ms. What do you investigate first? {senior, hot, id=4q2fkd}
-Trace database calls, connection waits and outgoing HTTP calls for one slow request. Fix the span that consumes the budget, then repeat the measurement with representative data.
+### A page takes 900 ms but PHP CPU is only 50 ms. Where's the time? {senior, hot, id=4q2fkd}
+**Short answer:** **Waiting**: database queries, connection waits, external HTTP calls, cache round trips. Trace one slow request (Telescope, Debugbar, New Relic, OpenTelemetry) and fix the biggest span.
+
+> [!remember] A chef cooks for 50 seconds but the meal takes 15 minutes. The time went to **waiting for deliveries**, not cooking.
+
+#### How it works
+- Look for many sequential small queries (N+1) or slow external APIs.
+- Batch queries, eager-load, parallelise HTTP with `Http::pool()`, cache stable data.
+
+> [!real] 20 sequential 40 ms reads = 800 ms. One `whereIn` query took it to about 50 ms.
+
+#### Senior follow-up
+**"How do you avoid regressions?"** Add query-count assertions in tests and set p95 alerts per route.
 
 #### Practice task
-A trace shows twenty sequential 40 ms customer reads. Estimate the time available to recover by batching.
+A trace shows 20 × 40 ms customer reads in sequence. How much can batching save?
 
-> [!check] Those reads consume about 800 ms. Batching can remove most round trips, though the replacement query still takes time.
+> [!check] About 800 ms is spent there. Batching recovers most of it, minus the cost of one bigger query.
 
-### A product price reverts in cache right after an edit. When should you invalidate it? {senior, id=830vf8}
-Evict after the price transaction commits. An earlier eviction lets another reader cache the old value. If simultaneous reads can still refill stale data, use versioned keys or a stronger read path where fresh prices matter.
+### When should you invalidate a cache after an update? {senior, id=830vf8}
+**Short answer:** **After the transaction commits.** If you evict before the commit, another request can re-cache the **old** value.
+
+> [!remember] Don't take down the old price tag until the **new one is printed**. Otherwise a helpful colleague puts the old tag back.
+
+#### How it works
+- `DB::afterCommit(fn () => Cache::forget("product:$id"))`.
+- Or **versioned keys**: `product:{id}:v{updated_at}`, so old entries are simply never read.
+- For prices at checkout, always read from the DB.
+
+> [!real] "I changed the price and it reverted" tickets are usually this race.
+
+#### Senior follow-up
+**"Thundering herd on expiry?"** Use `Cache::flexible()` (stale-while-revalidate, Laravel 11+) or locks around `remember()`.
 
 #### Practice task
-Draw a read between a pre-commit eviction and the commit. Which value can remain cached afterward?
+A read happens between an early evict and the commit. What stays cached?
 
-> [!check] The reader can refill the previous price, which then survives the commit until another eviction or expiry.
+> [!check] The old price, until the next eviction or expiry.
 
-### A Laravel Octane worker shows the previous user's locale. What changed about object lifetime? {senior, id=1d0u82}
-Octane reuses workers across requests. A singleton holding mutable user context can survive into the next request. Resolve context per request or use a scoped binding and avoid static user state.
+### Why does Laravel Octane show the previous user's data? {senior, id=1d0u82}
+**Short answer:** Octane keeps the app **in memory across requests**. A singleton or static property holding user, locale or tenant data **leaks into the next request**.
+
+> [!remember] Classic PHP-FPM is a **fresh hotel room every night**. Octane is the **same room reused**. If you don't clean it, the next guest finds your stuff.
+
+#### How it works
+- Use `scoped()` bindings (reset each request) instead of `singleton()` for request state.
+- Don't inject `Request` or `Auth` into singleton constructors. Resolve them when needed.
+- Avoid static caches holding user data.
+
+> [!real] A pricing service built as a singleton cached the first user's currency for everyone on that worker.
+
+#### Senior follow-up
+**"How do you test?"** Send alternating French/English requests to one warm worker and assert each response.
 
 #### Practice task
-Alternate French and English requests on one warm worker. What makes this a stronger test than restarting each time?
+Why does alternating requests on one warm worker test better than restarting?
 
-> [!check] Reuse exposes leaked state across requests. Every response should follow its own locale.
+> [!check] Reuse is exactly what exposes leaked state. Each response should follow its own locale.
 
 ## Testing & Misc
 
-### A refund workflow passes unit tests but fails through the API. Which test would you add? {mid, id=12zv82}
-Send an authenticated feature request through routing, validation and persistence with a fake payment gateway. Assert both the HTTP response and the stored refund state. Keep separate integration coverage for the gateway contract.
+### Unit tests pass but the API fails. Which test do you add? {mid, id=12zv82}
+**Short answer:** A **feature test** that sends a real HTTP request through routing, middleware, validation and the DB, with a fake payment gateway. Assert both the response and the DB state.
+
+> [!remember] Testing the engine on a bench (unit) vs **driving the car around the block** (feature).
+
+#### How it works
+```php
+$this->actingAs($user)->postJson("/orders/$id/refund", ['amount' => 500])
+     ->assertCreated();
+$this->assertDatabaseHas('refunds', ['order_id' => $id, 'status' => 'pending']);
+```
+
+> [!real] Bugs from a missing route middleware, a wrong validation rule or a bad mass-assignment config only show up in feature tests.
+
+#### Senior follow-up
+**"Gateway contract?"** Keep a small separate integration suite against the sandbox, run nightly.
 
 #### Practice task
-Make the fake gateway time out. List the stored evidence needed before retrying.
+The fake gateway times out. What must be stored before a retry?
 
-> [!check] The refund has a stable operation key and a pending or unknown outcome that can be reconciled before another attempt.
+> [!check] A refund with a stable idempotency key and status "pending/unknown", reconciled before trying again.
 
-### How would you keep two endpoints from disagreeing about a coupon's input format? {basic, id=jioohs}
-Put shared request rules into a Form Request or shared rule object. Use its validated data in the controller and handle changing business state, such as redemption limits, atomically in the domain operation.
+### How do you share validation rules between endpoints? {basic, id=jioohs}
+**Short answer:** Use a shared **Form Request** or custom **Rule** object for input shape. Check business state (is the coupon still available?) **atomically inside the operation**.
+
+> [!remember] Validation checks **the coupon looks real**. The till checks **it hasn't been used up**, at the moment you pay.
+
+#### How it works
+- `class CouponCode implements ValidationRule` reused in both requests.
+- Redemption: an atomic `UPDATE coupons SET used = used + 1 WHERE code=? AND used < max_uses`.
+
+> [!real] Two buyers using the last coupon at the same time both pass validation. Only the atomic update decides.
+
+#### Senior follow-up
+**"Why not check the limit in validation?"** It's a time-of-check vs time-of-use race.
 
 #### Practice task
-A coupon passes format validation but another buyer uses its last redemption first. Which layer decides the outcome?
+The coupon passes validation, but another buyer uses the last redemption first. Who decides?
 
-> [!check] The redemption operation checks availability at write time and returns the business failure.
+> [!check] The redemption operation, at write time.
 
-### An internal cost column appears in an order response after a migration. How would you prevent that? {basic, id=m2ml9h}
-Map public fields explicitly in an API Resource. Include optional relations with `whenLoaded` so serialization does not trigger a query per order. Test the public response shape.
+### A secret column leaked into an API response. How do you prevent it? {basic, id=m2ml9h}
+**Short answer:** Never return models directly. Use **API Resources** that list public fields explicitly. Use `whenLoaded()` for relations to avoid hidden N+1.
+
+> [!remember] A Resource is a **shop window**: you choose what's displayed. Returning a model is **opening the stockroom**.
+
+#### How it works
+```php
+return ['id' => $this->id, 'total' => $this->total,
+        'customer' => CustomerResource::make($this->whenLoaded('customer'))];
+```
+- A new DB column won't appear unless someone adds it here.
+
+> [!real] Adding `cost_price` to `orders` exposed margins to customers on APIs that returned `$order` directly.
+
+#### Senior follow-up
+**"How do you enforce it?"** Contract tests with `assertExactJson`/`assertJsonStructure` on public endpoints.
 
 #### Practice task
-Add an internal margin field to the model. What should an API contract test verify?
+Add an internal `margin` field. What should the contract test check?
 
-> [!check] Public keys stay the same and the internal margin is absent, including when relations are loaded.
+> [!check] The public keys are unchanged and `margin` is absent, even when relations are loaded.

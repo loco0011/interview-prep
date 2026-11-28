@@ -3,156 +3,363 @@ id: scenarios
 title: Scenario-Based
 short: Scenarios
 color: #ec4899
-blurb: Work through incidents, data migrations and release decisions with concrete evidence.
+blurb: Incidents, migrations, scaling and team situations — step-by-step answers an experienced engineer would give.
 ---
 
 ## Cheatsheet
-- During an incident, compare one affected request with a healthy one.
-- At cutover, know which versions can read what has already been written.
-- A retry can follow a successful side effect. Give the operation a durable identity.
+- **Incident order: Stop the bleeding → find the cause → fix → write the postmortem.**
+- **Compare a broken request with a healthy one** from the same minute.
+- **Averages hide pain.** Look at p99 and split by route, region, shard and version.
+- **Rollback is safe only if old code can read the new data.**
+- **A lock stops overlap. Only a unique key stops duplicates.**
+- **Behavioural answers = STAR:** Situation, Task, Action, Result (with a real number).
 
 ## Production Incidents
 
-### Checkout p99 jumps from 300 ms to 4 seconds while the median stays flat. What do you inspect first? {senior, hot, id=19az3h}
-Identify affected routes, regions and customers, then inspect slow traces against healthy ones from the same interval. A stable median can hide one overloaded shard or dependency. Mitigate the affected path and measure tail recovery.
+### p99 latency jumped from 300 ms to 4 s, but the median is flat. What do you do? {senior, hot, id=19az3h}
+**Short answer:** A flat median + bad p99 = **a subset of requests** is hurting. **Slice** by route, region, customer, shard and version → compare slow traces with fast ones from the same minute → **mitigate** first, then root-cause.
+
+> [!remember] The **average** temperature of a hospital is fine, but **one patient has a fever**. Find the patient, don't read the average.
+
+#### How it works
+1. Scope: which routes, tenants, regions? Since when? Any deploy or config change?
+2. Traces: where do the slow ones spend time (DB pool wait, one shard, a third-party API)?
+3. Mitigate: roll back, pause batch jobs, fail over, rate limit.
+4. Verify p99 recovers. Then write a blameless postmortem.
+
+> [!real] A nightly reindex job took all connections on shard B. Only customers on that shard saw 4 s checkouts.
+
+#### Senior follow-up
+**"How do you communicate?"** Incident channel, one commander, status-page updates on a schedule, and a timeline written live.
 
 #### Practice task
-Slow traces all wait on connections to shard B. Pick one confirming metric and one reversible mitigation.
+Slow traces all wait on shard B connections. Give one confirming metric and one safe mitigation.
 
-> [!check] Check shard B's pool wait and active sessions. Pause competing batch work if it is consuming those connections, then watch p99.
+> [!check] Pool wait and active sessions on shard B. Pause the competing batch job and watch p99.
 
-### A container dies at its memory limit every afternoon. How would you distinguish a leak from a daily workload spike? {senior, hot, id=msz854}
-Align memory with traffic, job starts and restarts. A spike that recedes after a report finishes points to peak working set. A rising baseline after equivalent completed work suggests retained objects. Inspect heap and native memory separately.
+### A container OOMs every afternoon. Leak or spike? {senior, hot, id=msz854}
+**Short answer:** Plot memory against **traffic and job timings**. If memory **drops back** after the job, it's a **peak** (fix with streaming or less concurrency). If the **baseline keeps climbing** after the same work, it's a **leak** (heap snapshots).
 
-#### Practice task
-Three exports peak at 900 MB and settle at 250 MB each time. Would you start with leak hunting or peak allocation?
+> [!remember] A **bathtub**: does the water drain after each bath (spike), or is the water line **higher every day** (leak)?
 
-> [!check] Start with the export's peak working set. Stream or limit concurrency, then verify the peak under the same load.
+#### How it works
+- Peak → stream instead of buffering, limit concurrent exports, raise the limit carefully.
+- Leak → heap snapshot comparison, check caches, listeners, globals.
+- Native memory (Buffers, images) shows up in RSS, not in the JS or PHP heap.
 
-### A release breaks writes after a schema change. What makes a rollback safe? {mid, hot, id=11ocod}
-Stop the rollout, identify which app and schema combinations can read and write current data, and contain the failing path. Roll back code when compatible. If old code cannot handle newly written rows, disable the feature or roll forward with a compatible fix.
+> [!real] A daily 3 pm sales export loaded all rows into memory. 3 at once = OOMKilled. Streaming fixed it.
 
-#### Practice task
-The new version writes a status the old reader rejects. What must you check before routing traffic back?
-
-> [!check] Determine whether such rows already exist and whether the old reader will encounter them. Restore compatibility before reverting traffic.
-
-### Users stay logged in on one replica but get signed out after the next request. What evidence do you collect? {mid, id=1mfw28}
-Correlate a safe session reference and replica ID across requests. Check shared session storage, signing keys, expiry and cookie settings. Alternating failures by replica point toward configuration or state differences.
+#### Senior follow-up
+**"Short-term fix?"** Limit export concurrency with a queue. Don't just double the memory limit.
 
 #### Practice task
-A accepts a cookie and B rejects its signature. Both read the same session store. Where do you look next?
+Exports peak at 900 MB and settle at 250 MB each time. Where do you start?
 
-> [!check] Compare the signing or encryption key configuration and rollout history on A and B.
+> [!check] Peak allocation (streaming, concurrency), not leak hunting.
+
+### A release with a schema change breaks writes. Can you just roll back? {mid, hot, id=11ocod}
+**Short answer:** Only if **old code can handle the data the new code already wrote**. Stop the rollout → check compatibility → roll back code if safe. Otherwise **disable via feature flag** or **roll forward** with a fix.
+
+> [!remember] You can reverse a car only if **the road behind you is still there**. If new code paved over it (new data formats), go forward.
+
+#### How it works
+- Prevention: expand/contract migrations, so DB changes are always backward compatible for one release.
+- Feature flags decouple deploy from release.
+- Never make destructive schema changes (drop or rename) in the same release as the code change.
+
+> [!real] New code wrote `status='on_hold'`. Rolling back crashed the old code on an unknown enum value.
+
+#### Senior follow-up
+**"Down migrations?"** Rarely safe in production with live data. Plan roll-forward instead.
+
+#### Practice task
+The new version wrote a status the old code rejects. What must you check before rolling back?
+
+> [!check] Whether such rows exist and will be read. Restore compatibility first.
+
+### Users get logged out when they hit a different replica. How do you debug? {mid, id=1mfw28}
+**Short answer:** Log the replica ID + a safe session reference per request. If failures **alternate by replica**, compare configs: **session store**, **APP_KEY / signing secret**, cookie domain, clock.
+
+> [!remember] Two security guards with **different stamp patterns**: your pass works with one, gets rejected by the other.
+
+#### How it works
+- Different `APP_KEY` / `SECRET_KEY_BASE` → cookies signed by A are invalid on B.
+- Local file sessions → B has no session.
+- Cookie `Domain`/`Secure` mismatch across hosts.
+
+> [!real] A new replica launched from an old image with a different encryption key logged out 1/3 of all requests.
+
+#### Senior follow-up
+**"Key rotation without logouts?"** Support previous keys for decryption (Laravel `APP_PREVIOUS_KEYS`).
+
+#### Practice task
+A accepts the cookie and B rejects its signature. Same store. Next?
+
+> [!check] Compare the signing/encryption keys and deploy history on A vs B.
 
 ## Data & Concurrency
 
-### Two shoppers both saw one concert ticket left. How do you guarantee a single reservation? {senior, hot, id=128wa3}
-Let the database decide with a conditional write such as decrementing stock only when it is positive. Check the affected row count and save the winning reservation in the same transaction. Use a unique request key for retries.
+### Two shoppers see "1 left". How do you guarantee one reservation? {senior, hot, id=128wa3}
+**Short answer:** Let the **database decide atomically**: `UPDATE stock SET qty = qty - 1 WHERE id = ? AND qty > 0` → check **affected rows** → insert the reservation in the **same transaction**. Add an idempotency key for retries.
+
+> [!remember] **Musical chairs**: two people can run for the last chair, but **only one can sit**. The chair (DB row) decides, not the runners.
+
+#### How it works
+- 1 row affected → won. 0 → sold out.
+- High contention (flash sales) → a Redis counter or queue in front, but keep the DB constraint as the source of truth.
+
+> [!real] Ticketing (BookMyShow-style), flash sales, coupon redemptions.
+
+#### Senior follow-up
+**"Hold for 10 minutes?"** A reservation with `expires_at` plus a sweeper that releases expired holds.
 
 #### Practice task
-Run two attempts against quantity one. Specify affected rows, final quantity and reservation count.
+Two attempts, qty 1. Affected rows, final qty, reservations?
 
-> [!check] One update affects one row and the other zero. Final stock is zero and exactly one reservation commits.
+> [!check] 1 and 0. Qty 0. One reservation.
 
-### A nightly reminder runs twice after a worker restart. Why was a cron lock insufficient? {mid, hot, id=6eleaf}
-A lock can prevent overlap yet still allow a retry after the first run sent its message. Persist one delivery identity per recipient and reminder period. Use the provider's idempotency support or reconcile ambiguous sends.
+### A cron lock was used, but reminders still went out twice. Why? {mid, hot, id=6eleaf}
+**Short answer:** A lock stops **two runs at the same time**. It doesn't stop a **retry after a crash** from resending. Store **one delivery record per (user, reminder, period)** and use the provider's idempotency.
 
-#### Practice task
-The provider accepts the email and the worker crashes before marking sent. Which fact can prevent a duplicate on retry?
+> [!remember] A lock is "**only one cook in the kitchen**". It doesn't stop the next cook from **cooking the same dish again** if nobody wrote "done".
 
-> [!check] A provider-recognized operation key or retrievable provider outcome can resolve the uncertainty. A local sent flag alone leaves a gap.
+#### How it works
+- `UNIQUE(user_id, reminder_type, period)` → insert before sending, so a duplicate insert fails.
+- Crash between send and mark-sent → ambiguous → provider idempotency key or a status lookup.
 
-### How do you add a required field to 50 million rows while writes continue? {senior, id=1k982b}
-Expand the schema compatibly, deploy writers for the new field and backfill in bounded, restartable batches. Monitor lock time and replica lag. Verify old writers are gone and nulls are cleared before tightening the constraint.
+> [!real] Workers restarted mid-run during a deploy and customers got two "your bill is due" SMS.
 
-#### Practice task
-A batch checkpoints ID 20,000 and crashes halfway through the next transaction. Where does it resume?
-
-> [!check] Resume after the last committed checkpoint. Updating only rows still needing the field makes replay safe.
-
-### You must migrate orders while customers can still edit them. How do you keep changes made during the copy? {senior, id=1vzi13}
-Start from a consistent snapshot with a corresponding change-log position. Copy it, replay later changes in order per record and compare counts plus sampled values at a common watermark. Plan how writes and rollback work at cutover.
+#### Senior follow-up
+**"Exactly once?"** Not possible over a network. At-least-once + idempotent receiver = effectively once.
 
 #### Practice task
-Order 42 is edited after its snapshot row was copied. Point to the step that updates the destination.
+The provider accepted, then the worker crashed before marking sent. What prevents a duplicate?
 
-> [!check] The change stream after the snapshot position carries the edit. Verify the destination version before cutover.
+> [!check] A provider idempotency key or a lookup of the provider's outcome.
+
+### Add a required column to a 50M-row table with live writes. {senior, id=1k982b}
+**Short answer:** **Expand → backfill → contract.** Add nullable → deploy writers → backfill in **small, resumable batches** (watch locks and replica lag) → verify no nulls → add NOT NULL.
+
+> [!remember] **Repainting a motorway lane by lane** while traffic keeps moving. Never close the whole road.
+
+#### How it works
+- Batches of 1–10k rows by ID range, with sleeps in between.
+- Checkpoint the last ID. Make it idempotent (`WHERE new_col IS NULL`).
+- Postgres: `ADD CONSTRAINT ... NOT VALID` then `VALIDATE CONSTRAINT` (lighter lock).
+
+> [!real] A one-shot `UPDATE` on 50M rows locked the table and lagged replicas by 40 minutes.
+
+#### Senior follow-up
+**"Monitoring during backfill?"** Replica lag, lock waits, p99 of the main queries. Pause automatically if thresholds are crossed.
+
+#### Practice task
+Checkpoint at 20,000 and a crash mid-batch. Resume where?
+
+> [!check] After 20,000. The `IS NULL` filter makes the replay safe.
+
+### Migrate orders to a new database while customers keep editing. {senior, id=1vzi13}
+**Short answer:** **Snapshot + change data capture (CDC).** Take a consistent snapshot with its log position → copy → **replay changes from that position** (Debezium, DMS) → verify → cut over (dual-read or brief write freeze).
+
+> [!remember] **Moving house while still living there**: move the furniture (snapshot), then **forward your mail** (CDC) until the day you switch addresses.
+
+#### How it works
+- Verify: counts + checksums or sampled comparisons at the same watermark.
+- Cutover: stop writes briefly, or dual-write behind a flag, then switch reads.
+- Rollback plan: keep reverse replication for a while.
+
+> [!real] MySQL → Postgres migrations at large companies use exactly this (AWS DMS, Debezium + Kafka).
+
+#### Senior follow-up
+**"Why not dual-write from the app?"** Two writes can't be atomic. One fails, they drift. CDC is more reliable.
+
+#### Practice task
+Order 42 is edited after its snapshot row was copied. What updates the destination?
+
+> [!check] The change stream after the snapshot position.
 
 ## Scaling & Design
 
-### A sale starts Friday and traffic could rise tenfold. Which capacity question would you answer first? {senior, hot, id=1wdmxq}
-Translate traffic into checkout attempts, inventory writes and downstream calls per second. Load-test the critical path with realistic hot items. Set admission limits around the slowest scarce resource and shed optional work first.
+### Traffic will be 10× on Friday's sale. How do you prepare? {senior, hot, id=1wdmxq}
+**Short answer:** Turn traffic into **numbers for the critical path** (checkouts/s, stock writes/s, payment calls/s) → **load test with realistic hot items** → find the first bottleneck → add **limits, queues and feature shedding**.
+
+> [!remember] Planning a **wedding**: don't count guests, count **plates the kitchen can serve per minute**, then plan the queue.
+
+#### How it works
+- Pre-scale (autoscaling is too slow for spikes), warm caches.
+- Virtual waiting room for extreme spikes.
+- Turn off non-essential features (recommendations, reviews).
+- Make sure payment gateway rate limits are raised.
+
+> [!real] Big Billion Days / Black Friday teams run "game days" weeks before.
+
+#### Senior follow-up
+**"Hot item skew?"** One popular product row becomes a lock hotspot. Shard the inventory counter or pre-allocate.
 
 #### Practice task
-Expect 2,000 visits per second, 5% checkout and three stock writes per checkout. Estimate write demand.
+2,000 visits/s, 5% checkout, 3 stock writes per checkout. Writes/s?
 
-> [!check] About 300 stock writes per second before retries. Test skew toward the most popular item too.
+> [!check] 2,000 × 0.05 × 3 = 300 writes/s, before retries.
 
-### A million-row CSV keeps timing out, and users expect the report as of 9 a.m. What would you build? {mid, hot, id=10gj8a}
-Accept an asynchronous export job, capture a consistent snapshot or equivalent versioned cutoff and stream rows into a temporary object. Publish the completed file atomically and authorize the download. A timestamp filter alone misses later edits to older rows.
+### A 1M-row CSV export times out. Design it. {mid, hot, id=10gj8a}
+**Short answer:** **Async job**: `POST /exports` → 202 + job ID → worker **streams** rows from a **consistent snapshot** to S3 → status `ready` → **signed download URL**.
 
-#### Practice task
-A row is updated at 9:05 before the exporter reaches it. Which value belongs in the report?
+> [!remember] Ordering a **custom cake**: you get a receipt, they bake it in the back, and **call you when it's ready**.
 
-> [!check] The version visible at 9 a.m. A consistent snapshot or historical version source must supply it.
+#### How it works
+- Snapshot: `REPEATABLE READ` transaction or a read replica at a point in time, so "as of 9 am" is accurate.
+- Stream with a cursor. Never load everything.
+- Notify by email or in-app. The file expires after N days.
 
-### A user reconnects after missing five notifications. How does a live feed catch up? {mid, id=39jm6c}
-Persist notifications with a stable per-user ordering key. A live channel announces updates, and reconnect requests resume after the last processed cursor. Deduplicate overlap between catch-up and live delivery.
+> [!real] Every serious admin panel (Shopify, Stripe Dashboard) does exports this way.
 
-#### Practice task
-A client last saw 10, fetches 11–15 and receives 15 again live. What should appear?
-
-> [!check] Five new items, 11 through 15, each once.
-
-### The shipping-rate provider takes ten seconds, but checkout has a two-second deadline. What can checkout promise? {senior, hot, id=1fbvx8}
-Set a dependency timeout within the remaining request budget and cap concurrent calls. Use a documented fallback, such as a still-valid quote or pending shipping confirmation. Retry only safe operations within budget.
+#### Senior follow-up
+**"Same export requested twice?"** Dedupe by (user, filters, cutoff) and return the existing job.
 
 #### Practice task
-At 1.6 seconds elapsed, a retry needs at least 700 ms. Should the handler start it under a two-second deadline?
+A row is updated at 9:05 before the exporter reaches it. Which value?
 
-> [!check] Only 400 ms remain. Take the defined fallback or pending path and release resources.
+> [!check] The 9:00 version, from the snapshot.
+
+### How does a notification feed catch up after reconnecting? {mid, id=39jm6c}
+**Short answer:** Store notifications with an **ordered ID per user**. On reconnect the client sends its **last seen cursor** → fetch everything after it → **dedupe** against live pushes.
+
+> [!remember] **Missed episodes**: tell the app "I last watched episode 10" and it plays 11–15. It doesn't skip to the live show.
+
+#### How it works
+- WebSocket/SSE = the "something new" signal. REST `GET /notifications?after=10` = the source of truth.
+- SSE has `Last-Event-ID` built in.
+
+> [!real] Slack, WhatsApp and every chat app sync like this after you go through a tunnel.
+
+#### Senior follow-up
+**"Offline for a week?"** Cap the catch-up and show "you have 500+ updates" with pagination.
+
+#### Practice task
+Last seen 10, fetch 11–15, then 15 arrives live. What shows?
+
+> [!check] 11–15, each once.
+
+### A dependency takes 10 s but checkout has a 2 s budget. What do you do? {senior, hot, id=1fbvx8}
+**Short answer:** **Timeouts within the remaining budget**, a **fallback** (cached quote, flat rate, "shipping confirmed later"), a **circuit breaker**, and retry only if time remains.
+
+> [!remember] Waiting for a slow friend before ordering dinner: **after 2 minutes, order anyway** and they join later.
+
+#### How it works
+- Deadline propagation: each call gets "time left", not a fixed 5 s.
+- Circuit breaker: after N failures, stop calling for a while and use the fallback right away.
+- Bulkhead: cap concurrent calls so one slow dependency can't use every worker.
+
+> [!real] Shipping-rate, tax and fraud APIs are classic slow dependencies at checkout.
+
+#### Senior follow-up
+**"Retry storms?"** Exponential backoff + jitter + a retry budget (for example at most 10% extra traffic).
+
+#### Practice task
+1.6 s gone, a retry needs 700 ms, budget 2 s. Retry?
+
+> [!check] No. Only 400 ms remain, so use the fallback.
 
 ## Security Scenarios
 
-### A production API credential appeared in a public repository. What is the first operational decision? {mid, hot, id=jcpbq4}
-Treat the exposed credential as compromised. Revoke or rotate it promptly, migrate legitimate consumers and inspect provider audit logs for use during exposure. Removing repository history alone leaves an active credential usable.
+### An API key was pushed to a public GitHub repo. First move? {mid, hot, id=jcpbq4}
+**Short answer:** **Revoke/rotate it immediately**. Assume it's compromised (bots scan GitHub within minutes). Then deploy the new key, check audit logs for misuse, and clean the history.
+
+> [!remember] You lost your house key. **Change the lock first.** Searching for the old key comes second.
+
+#### How it works
+1. Rotate → deploy the new key → revoke the old one.
+2. Audit provider logs for the exposure window.
+3. Remove from history (git filter-repo) and invalidate forks/caches. It's already copied, though.
+4. Prevent: secret scanning (GitHub push protection, gitleaks pre-commit).
+
+> [!real] Leaked AWS keys get used for crypto mining within minutes. Huge bills.
+
+#### Senior follow-up
+**"Postmortem action?"** Short-lived credentials (OIDC from CI to the cloud) instead of static keys.
 
 #### Practice task
-A new key is deployed, but the old key still authenticates. What remains before containment is complete?
+The new key is deployed, but the old key still works. What's left?
 
-> [!check] Revoke the exposed key and confirm legitimate traffic works on the replacement. Preserve relevant evidence for investigation.
+> [!check] Revoke the old key, confirm traffic on the new one, keep the evidence.
 
-### Login failures surge from many networks. How do you protect accounts while keeping legitimate users moving? {mid, id=ox1qst}
-Inspect per-account and aggregate failure patterns. Combine bounded throttling, adaptive challenges and MFA with monitoring of legitimate sign-in success. Hard account lockouts can let third parties deny access to users.
+### Login failures spike from many IPs (credential stuffing). Respond? {mid, id=ox1qst}
+**Short answer:** **Layered defence**: rate limit per account **and** per IP, adaptive challenges (CAPTCHA), MFA, breached-password checks, bot detection. Avoid hard lockouts, because attackers can lock real users out.
+
+> [!remember] A **nightclub**: slow down people trying many names (per account), people trying many doors (per IP), and ask suspicious ones for **extra ID** (MFA/CAPTCHA).
+
+#### How it works
+- Watch login **success** rate too, so you don't block real users.
+- Offices share one IP (NAT). IP-only limits hurt them.
+- Notify users of suspicious logins.
+
+> [!real] Credential stuffing uses leaked password lists from other sites. Very common against e-commerce and streaming.
+
+#### Senior follow-up
+**"Long-term?"** Passkeys/WebAuthn remove passwords from the equation.
 
 #### Practice task
-Compare failures against one account from many IPs with many valid employees signing in from one office. Which signal distinguishes them?
+One account attacked from many IPs vs many employees on one office IP. What distinguishes them?
 
-> [!check] Account-focused failures reveal pressure on the first account. An IP-only limit risks penalizing the office's shared network.
+> [!check] Per-account failure patterns. IP-only limits would hurt the office.
 
 ## Team & Behavioural
 
-### Tell me about a bug where your first diagnosis was wrong. What changed your mind? {mid, hot, id=xc4nav}
-Use a real incident. Name the user-visible symptom, your first hypothesis, the observation that contradicted it and the fix you personally verified. Give an actual outcome or explain what evidence was available.
+### Tell me about a time your first diagnosis was wrong. {mid, hot, id=xc4nav}
+**Short answer:** Use **STAR**, focused on **evidence**: the symptom → your hypothesis → **the observation that proved it wrong** → the real cause → the fix you verified → what you changed afterwards.
+
+> [!remember] A **detective story**: the interviewer wants the **clue that changed your mind**, not just the ending.
+
+#### How it works
+- Situation (1 line) → Task → Action (most detail: what you measured) → Result (a real number).
+- Show humility + method: "I assumed X, the trace showed Y."
+- Never invent metrics. "About" is fine if honest.
+
+> [!real] "I blamed the DB for slow checkout; traces showed 800 ms in a shipping API. Added a timeout + cache, p95 went from 2.1 s → 400 ms. Since then I trace before guessing."
+
+#### Senior follow-up
+**"What would you do differently?"** Have a learning ready: added an alert, a runbook, or a test.
 
 #### Practice task
-Rehearse a one-minute answer. Have a partner interrupt with “Which observation ruled that out?”
+Rehearse a one-minute answer. A friend interrupts: "What ruled that out?"
 
-> [!check] A strong answer names a concrete trace, measurement or reproduction and connects it to the next decision. Keep invented metrics out of the story.
+> [!check] You can name the concrete trace, log or experiment.
 
-### Two engineers disagree about caching checkout totals. How would you decide and document the trade-off? {basic, id=zevcl9}
-Agree on freshness and latency requirements first. Compare proposals with a small experiment that includes a price update during checkout. Record the decision, evidence and condition that would make the team revisit it.
+### Two engineers disagree on a technical approach. How do you resolve it? {basic, id=zevcl9}
+**Short answer:** Agree on the **requirements first** (freshness, latency, cost) → run a **small experiment** → decide with data → **write it down** (an ADR) with the condition that would make you revisit it.
+
+> [!remember] Two cooks argue about salt. **Agree what the dish should taste like**, then **taste both versions**.
+
+#### How it works
+- ADR: context, options, decision, consequences.
+- Disagree and commit once decided.
+- Escalate only on deadlock, with both options written up fairly.
+
+> [!real] Caching checkout totals saved 60 ms but sometimes charged old prices. Requirement "exact price" → no cache on the charge path.
+
+#### Senior follow-up
+**"If you're overruled?"** Commit fully, and record the risk and the metric to watch.
 
 #### Practice task
-A prototype saves 60 ms but occasionally charges an outdated price. State your decision under an exact-price requirement.
+A prototype saves 60 ms but sometimes charges an old price. Exact price is required. Decision?
 
-> [!check] Keep authoritative pricing on the charge path. The cache may still serve estimates if the buyer confirms the final amount.
+> [!check] No cache on the charge path. Estimates can be cached if the final amount is confirmed.
 
-### A deadline forces a choice between polished receipts and duplicate-charge protection. How do you negotiate scope? {basic, id=1iij91}
-Explain the customer consequence of each omission, protect the money-moving invariant and offer a smaller releasable feature. Assign ownership for deferred work and agree on a release check the team can demonstrate.
+### Deadline pressure: polish vs correctness. How do you negotiate scope? {basic, id=1iij91}
+**Short answer:** **Protect the must-not-break thing** (no double charges), **cut the nice-to-have** (pretty receipt), explain the customer impact of each, and agree on a date for the deferred work.
+
+> [!remember] Moving house in a hurry: **the fridge must work**. The curtains can come next week.
+
+#### How it works
+- Offer options with consequences, not just "no".
+- Make the deferred work a ticket with an owner and a date.
+- Define the acceptance test for the critical part.
+
+> [!real] "We ship a plain receipt Friday; the styled one next sprint. Before launch we'll replay a timed-out checkout and show exactly one charge."
+
+#### Senior follow-up
+**"Tech debt?"** Track it visibly and tie it to risk or cost, not to taste.
 
 #### Practice task
-Give a two-sentence update to a product manager with one delivery trade-off and one acceptance test.
+A two-sentence update for the PM with one trade-off and one acceptance test.
 
-> [!check] For example, ship a plain receipt this week and schedule the visual update. Before launch, replay a timed-out checkout and demonstrate one charge.
+> [!check] For example: "Plain receipt now, styled next sprint. We'll demo a timed-out checkout producing one charge."

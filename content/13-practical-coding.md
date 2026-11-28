@@ -11,6 +11,10 @@ blurb: Solve JavaScript, PHP and SQL exercises, check an edge case and compare t
 ### An importer receives SKU strings and numeric counts in one array. How do you sort them without changing types? {basic, hot, id=17nwt3}
 Partition once by type. Sort finite numbers with a numeric comparator and strings by default code-unit order. Preserve duplicates and ignore other types. A SKU like "10" must stay a string.
 
+> [!remember] **Pattern: partition, then sort.** Like sorting laundry: first split whites from colours, then fold each pile. Never sort one mixed pile.
+
+> [!real] Inventory imports from CSV/Excel often mix numeric counts and string SKUs. Coercing "0010" to 10 merges two products.
+
 #### Practice task
 Implement the split for `[10, "2", 2, null, "10", 2]` without changing the input array.
 
@@ -89,6 +93,10 @@ Implement the split for `[10, "2", 2, null, "10", 2]` without changing the input
 ### A label printer needs an ASCII code reversed without built-in methods. How would you implement it? {basic, hot, id=15kecr}
 JavaScript strings are immutable. Read the source from the last index to the first and build a new string. Clarify the ASCII contract because indexing arbitrary Unicode text uses UTF-16 code units.
 
+> [!remember] **Pattern: two pointers / walk backwards.** Read a word in a mirror: start at the last letter and write each one down.
+
+> [!real] Label printers, barcode check digits and legacy file formats often need manual string handling without library helpers.
+
 #### Practice task
 Reverse "AB-01" without split, reverse, join or a temporary swap variable. Also test empty input.
 
@@ -133,6 +141,10 @@ Reverse "AB-01" without split, reverse, join or a temporary swap variable. Also 
 
 ### A text preview reverses each word but must preserve tabs and repeated spaces. How do you scan it? {basic, hot, id=jvz8dk}
 Treat each run of non-whitespace ASCII characters as a word. Reverse characters within that run and copy every separator exactly. Punctuation belongs to the run under this contract.
+
+> [!remember] **Pattern: scan runs.** A train of carriages (words) and couplings (spaces): flip each carriage, never move the couplings.
+
+> [!real] Text transforms in editors and log formatters must keep whitespace exactly, or diffs and alignment break.
 
 #### Practice task
 Write the transformation for `"ab  cd!\tx"` and check both separator positions.
@@ -205,6 +217,10 @@ Write the transformation for `"ab  cd!\tx"` and check both separator positions.
 ### A sync job skips unchanged ordered lists. How would you compare two snapshots cheaply? {basic, hot, id=1lb4r2}
 For dense arrays of strings and finite numbers, compare lengths first, then compare corresponding values strictly. Exit on the first mismatch. This takes linear worst-case time and constant extra space.
 
+> [!remember] **Pattern: early exit.** Comparing two shopping lists: if the lengths differ, stop. Otherwise check item by item and stop at the first difference.
+
+> [!real] Sync jobs skip unchanged data to save API calls. Shallow equality checks also drive React re-renders.
+
 #### Practice task
 Test `[1, "2"]` against `[1, 2]`, then `[1, 1]` against `[1]`, then two empty arrays.
 
@@ -241,6 +257,10 @@ Test `[1, "2"]` against `[1, 2]`, then `[1, 1]` against `[1]`, then two empty ar
 
 ### A log report needs repeated words in first-seen order. Which data structure would you use? {basic, hot, id=1y820p}
 Count case-sensitive whitespace-delimited words with a Map. Its insertion order lets you emit repeated entries in first-appearance order after the scan. Use an empty token sequence for blank input.
+
+> [!remember] **Pattern: hash map counting.** A tally sheet: one tick per word. A `Map` also remembers who arrived first.
+
+> [!real] Log analysis, top-error reports and word-frequency features all use map counting in one pass.
 
 #### Practice task
 Count `"20 10 JS js 10 20 20"` and return only repeats, with counts.
@@ -313,6 +333,10 @@ Count `"20 10 JS js 10 20 20"` and return only repeats, with counts.
 ### A CLI chart prints a right-aligned triangle. How would you make its whitespace testable? {basic, hot, id=1nhtd2}
 Return a string so tests can compare the complete output. For height n, row r contains n minus r spaces followed by r stars, counting rows from one. Join the rows with newlines and omit a trailing newline.
 
+> [!remember] **Pattern: return, don't print.** A function that **returns** a string is a photo you can compare. Printing is shouting into the room: hard to test.
+
+> [!real] CLI tools and report generators are tested by comparing exact output strings (snapshot tests).
+
 #### Practice task
 Implement heights 0 and 3. Compare exact strings including leading spaces.
 
@@ -382,6 +406,10 @@ Implement heights 0 and 3. Compare exact strings including leading spaces.
 ### A reference-code validator checks ASCII palindromes exactly. How can it avoid allocating a reversed string? {basic, hot, id=hrd33u}
 Walk inward from both ends and stop at the first mismatched byte. Under exact ASCII comparison, case and spaces count. Empty and single-character strings pass without comparing any pair.
 
+> [!remember] **Pattern: two pointers moving inward.** Two people walk towards each other from both ends of a bridge, comparing as they go. Stop at the first mismatch.
+
+> [!real] Validators for reference codes, and the classic palindrome interview check, use O(1) extra space.
+
 #### Practice task
 Implement the validator in PHP and predict its output for "level", "Level", "a a" and an empty string.
 
@@ -436,6 +464,10 @@ Implement the validator in PHP and predict its output for "level", "Level", "a a
 
 ### A reconciliation tool needs two distinct entries totaling a target. How would you find their original positions? {basic, hot, id=3fyn0m}
 Scan a dense list of integers, looking up target minus current value among earlier entries. Record the current index only after the lookup. Return matching indices in ascending order, or null. Assume arithmetic fits the integer type.
+
+> [!remember] **Pattern: hash map of "what I need".** Like finding a dance partner: for each person, ask "has my matching partner already arrived?" before joining the room yourself.
+
+> [!real] Reconciliation (matching payments to invoices), Two Sum and complement lookups all turn O(n²) into O(n).
 
 #### Practice task
 Find a pair for `[3, 3, 8]` with target 6. Repeat for `[3, 8]` with the same target.
@@ -533,6 +565,10 @@ INSERT INTO employees (id, department_id, salary) VALUES
 ### Payroll wants every employee tied at the maximum salary. Which query avoids dropping a tie? {basic, hot, id=1laieb}
 Find the maximum known salary and select every employee with that salary. MAX ignores nulls, and when all salaries are unknown the equality matches no rows. Add deterministic ordering for the report.
 
+> [!remember] **Pattern: compare to the max, don't LIMIT 1.** "Who is the tallest?" There might be **twins**. LIMIT 1 picks one at random.
+
+> [!real] Payroll, leaderboards and "top seller" reports must return every tied row.
+
 #### Practice task
 Use employees (id, salary) with values (1, 120000), (2, 120000) and (3, NULL). Write the query and list the IDs.
 
@@ -574,6 +610,10 @@ Use employees (id, salary) with values (1, 120000), (2, 120000) and (3, NULL). W
 
 ### Two executives share the top salary. How do you find the next two distinct pay bands? {mid, hot, id=1jzllf}
 Work with distinct non-null salary values before selecting positions, or assign dense ranks and deduplicate the output. Return only ranks that exist. Clarify that the output is one row per band.
+
+> [!remember] **Pattern: distinct values or DENSE_RANK.** Medal positions, not people: two golds are still one "gold band".
+
+> [!real] Pay-band reports and "second highest salary" are the most common SQL interview questions.
 
 #### Practice task
 Rank the salaries 120000, 120000, 90000, 80000 and NULL. Then remove both lower salaries and repeat.
@@ -625,6 +665,10 @@ Rank the salaries 120000, 120000, 90000, 80000 and NULL. Then remove both lower 
 
 ### HR asks for everyone in each department's top two pay bands. How do you keep ties? {mid, hot, id=qvmug7}
 Filter out unknown salaries and dense-rank by salary within each department. Filter on rank in an outer query. Keep employee ID out of the window ordering so tied salaries share a rank.
+
+> [!remember] **Pattern: window function per group.** Each department runs its **own race**. `PARTITION BY` gives each its own podium.
+
+> [!real] Top-N per category: best sellers per store, latest order per customer, top earners per department.
 
 #### Practice task
 Department A pays 90, 90, 70 and 60. Department B has only a null salary. Identify the qualifying rows.

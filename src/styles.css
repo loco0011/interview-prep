@@ -525,6 +525,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .callout-warn { --cc: #d4373d; }
 .callout-key { --cc: var(--green); }
 .callout-note { --cc: #6d6a78; }
+.callout-remember { --cc: #c97a06; }
+.callout-real { --cc: #0f7c8c; }
 .callout { background: color-mix(in srgb, var(--cc) 9%, var(--paper)); border-color: color-mix(in srgb, var(--cc) 30%, var(--paper-line)); }
 
 /* ---------- search ---------- */

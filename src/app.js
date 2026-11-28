@@ -163,7 +163,7 @@
     current = { name: 'home' };
     root.style.removeProperty('--t');
     markTab('home');
-    const done = learned.size;
+    const done = TOPICS.reduce((count, topic) => count + learnedIn(topic), 0);
     const hot = TOPICS.reduce((n, t) => n + hotIn(t), 0);
     const last = byId[store.get('last', '')];
     view.innerHTML = `

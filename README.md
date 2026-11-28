@@ -28,16 +28,26 @@ dist/index.html   the site (deploy this)
 
 ## Adding questions
 
-Open the topic file in `content/` and add a question under any `## Section`:
+Open the topic file in `content/` and add a question under any `## Section`. Every question uses the same memorable shape:
 
 ```md
-### The customer retries a timed-out export request. What should the server return? {mid}
-Save a request key with the export job. A retry with the same key and parameters returns the job already in progress.
+### Why can't my app reach the database at localhost in Docker Compose? {basic, hot}
+**Short answer:** Inside a container, localhost is that container. Use the service name (`db`) and the container port.
+
+> [!remember] Each container is its own house. "localhost" means "my own house". To visit the neighbour, use their address.
+
+#### How it works
+- 2–4 short bullets (or one small code block).
+
+> [!real] One real production story or common incident.
+
+#### Senior follow-up
+**"The question an interviewer asks next?"** A one- or two-sentence answer.
 
 #### Practice task
-The server commits job 42 and loses the connection before replying. Trace the second request and count the jobs.
+One concrete exercise that changes a condition or asks for an observable result.
 
-> [!check] The second request finds job 42. One job exists and the client can poll its status.
+> [!check] The answer, hidden until the reader opens it.
 ```
 
 Tags in `{ }` at the end of the question line:
@@ -48,7 +58,7 @@ Tags in `{ }` at the end of the question line:
 | `hot` | Shows the red "Asked often" chip |
 | `id=...` | Stable question ID suffix. Preserve it when editing a title so notes, progress and saved sheets stay attached. |
 
-Start with a short answer someone could say aloud. Make the practice task change one condition or ask for an observable result. Use `[!check]` to hide the answer until the reader opens it. For optional code walkthroughs, use `> [!worked]` and prefix each following line with `>`, including blank lines and code fences.
+Keep the short answer to something you could say aloud in one breath, and the analogy to one everyday picture. For optional code walkthroughs, use `> [!worked]` and prefix each following line with `>`, including blank lines and code fences.
 
 Callout boxes (start lines with `>`):
 
@@ -57,6 +67,8 @@ Callout boxes (start lines with `>`):
 > [!say] A model answer to say out loud
 > [!warn] A common mistake
 > [!key] A key point
+> [!remember] A real-life analogy (Remember it like this)
+> [!real] A production example (In the real world)
 ```
 
 Code blocks use fences with a language (`js`, `php`, `ts`, `sql`, `bash`, `yaml`, `nginx`, `dockerfile`).

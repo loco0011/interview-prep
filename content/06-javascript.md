@@ -3,287 +3,565 @@ id: javascript
 title: JavaScript Core
 short: JavaScript
 color: #c9970a
-blurb: Predict what callbacks capture, trace promise timing and find the shared object behind a bug.
+blurb: Promises, races, closures, JSON and dates, copying, and browser debugging — real bugs with a picture each.
 ---
 
 ## Cheatsheet
-- Each closure captures a binding. Decide which calls should share it.
-- A spread copy can still share nested objects with the original.
-- Use a nullish fallback when zero is a meaningful response.
+- **`forEach` doesn't wait.** Use `map` + `Promise.all`/`allSettled`.
+- **Latest request wins.** Tag each request and ignore older replies.
+- **Share the pending promise, not the result.** Delete it when it settles.
+- **`await` is a pause button:** state can change while you're paused.
+- **JSON drops `undefined`, rounds big numbers, and has no dates.**
+- **Spread copies one level.** Nested objects are still shared.
+- **`preventDefault()` before the first `await`.**
 
-## Scope & Closures
+## Async code review
 
-### A feature flag is read before its declaration. Why did changing var to let expose a bug? {basic, hot, id=bdzqnv}
-A var binding starts as undefined before its assignment. A let or const binding exists in its scope but cannot be read before initialization. Move initialization before the first read so behavior follows execution order.
+### Why does `await ids.forEach(async ...)` not wait? {mid, id=bulk-write-outcomes}
+**Short answer:** `forEach` **ignores** the promises your callback returns. It returns `undefined`, so `await` waits for nothing. Use `map` to collect promises, then `Promise.allSettled` (or `all`).
 
-#### Practice task
-Predict a read immediately before `var ready = true` and before `let ready = true` in separate functions.
+> [!remember] `forEach` is a **manager who sends three couriers out and immediately says "all delivered!"** without waiting for any of them to come back.
 
-> [!check] The var read yields undefined. The let read throws a ReferenceError.
-
-### Two checkout widgets share a retry counter by accident. How could a closure isolate them? {basic, hot, id=fz4yuk}
-Put the counter inside a factory and return a function that updates it. Each factory call creates a distinct captured binding. Putting the counter at module scope shares it across both widgets.
-
-#### Practice task
-Create counters A and B starting at zero. Call A, A, B with an increment-before-return rule.
-
-> [!check] The results should be 1, 2, 1. A shared counter would produce 1, 2, 3.
-
-### Every delayed upload logs the last file index. Which loop binding did its callback capture? {mid, hot, id=1yr0fa}
-A var loop shares one binding across iterations. By the time the callbacks run, the loop has finished. A let loop gives each iteration its own binding, or you can pass the index explicitly.
-
-#### Practice task
-Schedule callbacks at indices 0, 1 and 2, then run them after the loop. Predict both versions.
-
-> [!check] With a usual ascending var loop all three read 3. The let version reads 0, 1 and 2.
-
-## this, Prototypes & Classes
-
-### A method works as `cart.total()` but fails as a bare callback. What changed? {mid, hot, id=1kto3a}
-A normal method's receiver comes from how it is called. Passing the function alone loses the cart receiver. Wrap the call in a closure or bind the method once where it is registered.
-
-#### Practice task
-Register a callback to read cart.items, then replace it with `() => cart.total()`. Which receiver reaches total?
-
-> [!check] The wrapper calls the method on cart, so total reads that cart's items.
-
-### A bound event handler never gets removed. Why can two identical-looking bind calls fail? {basic, hot, id=1m9x2w}
-Each `bind` call returns a different function object. Store the bound handler and reuse it for removal. `call` and `apply` invoke immediately with a receiver and do not create a reusable handler.
-
-#### Practice task
-Register `view.render.bind(view)`, then try to remove a fresh binding. How many listeners remain after adding it once?
-
-> [!check] One listener remains. Remove the exact function reference originally registered.
-
-### Two users seem to share an empty preferences array. Where might prototype lookup be involved? {mid, id=zakyy4}
-Instances can inherit the same mutable object from their prototype. Mutating the array changes what both instances see. Initialize per-user arrays on each instance and keep reusable methods on the prototype.
-
-#### Practice task
-Push tea through user A's inherited favorites. Predict B's favorites before and after fixing initialization.
-
-> [!check] With the shared prototype array B sees tea. With a new array per instance B stays empty.
-
-## Async JavaScript
-
-### A spinner never paints while a batch chains resolved promises. What is the browser waiting for? {mid, hot, id=c6fv0g}
-The browser drains microtasks after the current task before it gets a rendering opportunity. A self-refilling promise chain can delay paint. Break up work across tasks or move heavy computation to a worker.
-
-#### Practice task
-From one click handler log sync, schedule a resolved promise and schedule a zero-delay timer. Predict log order.
-
-> [!check] Sync first, promise microtask second, timer in a later task. The exact paint moment depends on the browser.
-
-### You are implementing a combined loader. How should a Promise.all-style helper preserve input order? {senior, hot, id=1q9frs}
-Assign an index to each input, wrap it with `Promise.resolve`, and store each fulfillment at its original index. Resolve after all complete, handle an empty input immediately, and reject on the first rejection.
-
-#### Practice task
-A starts first, B finishes first. Predict the success array, the empty-input result and what happens if A rejects.
-
-> [!check] Success is [A result, B result]. Empty input fulfills with []. A rejection rejects the group while other work may continue.
-
-### A search field and a scroll meter both fire rapidly. Which one should debounce and which should throttle? {mid, hot, id=1239jy}
-Debounce search until typing pauses. Throttle the scroll meter when it needs periodic progress during movement. Specify leading and trailing behavior because it determines whether the last value is shown.
-
-#### Practice task
-With a 200 ms trailing debounce, type at 0, 80 and 130 ms. When is the earliest final search?
-
-> [!check] Around 330 ms. Each input restarts the delay, and scheduler load can make it later.
-
-## Objects & Data
-
-### Editing an order draft also changes the saved copy. Why did object spread fail? {mid, hot, id=5i5s2k}
-Spread copies one level. A nested line item can still be the same object in both orders. Copy each changed path or use an appropriate deep clone for data-only snapshots.
-
-#### Practice task
-Change quantity on line zero while preserving untouched lines. Which references should differ from the saved order?
-
-> [!check] The draft order, its lines array and the edited line differ. Untouched immutable lines can be shared.
-
-### A sales report needs paid orders, their totals and a grand total. Which array operations express that? {basic, id=z63q5w}
-Filter selects the eligible orders, map projects their totals, and reduce accumulates them with an initial zero. Use forEach for deliberate side effects. For a large stream, a single pass can avoid intermediate arrays.
-
-#### Practice task
-Given paid 30, failed 40 and paid 0, predict the projected array and total.
-
-> [!check] The array is [30, 0] and the sum is 30. A zero-valued paid order still belongs in the report.
-
-### Free delivery shows the default fee when the API returns zero. Which fallback caused it? {basic, hot, id=z6uk4s}
-Logical OR treats zero as falsy. Use nullish coalescing when only null or undefined means missing. Validate other invalid values at the boundary according to the contract.
-
-#### Practice task
-Compute `fee ?? 50` for 0, null and undefined.
-
-> [!check] The results are 0, 50 and 50. A legitimate free delivery stays free.
-
-### A page attaches metadata to DOM elements that can disappear. Which collection suits that lifetime? {mid, id=py115k}
-Use a WeakMap keyed by the element if metadata is useful only while the element exists. Use a Map when you must enumerate entries, and a Set for unique membership such as selected invoice IDs.
-
-#### Practice task
-The requirements change to exporting every recorded element ID. Can the same WeakMap provide that list?
-
-> [!check] WeakMap entries cannot be enumerated. Keep an explicit collection of exportable IDs with a cleanup policy.
-
-### New rows lack click handlers after a table refresh. How can one listener cover them? {mid, id=6djrjv}
-Delegate clicks from a stable ancestor. Use the event target's closest matching action element and verify it belongs to the table. The bubbled event works for new rows too.
-
-#### Practice task
-Click an icon nested inside a row's Delete button, then click a plain cell. Which clicks dispatch an action?
-
-> [!check] The nested icon resolves to its button and acts on that row. The plain cell has no matching action and is ignored.
-
-## Promises in production
-
-### An expired coupon passes a filter after its eligibility check becomes async. Why? {mid, id=async-filter}
-`filter` decides immediately whether to keep each item. An async callback returns a promise object, which is truthy even when it will fulfill with false. For a small batch, await the eligibility results first, then filter using those booleans. [ECMAScript array filtering](https://tc39.es/ecma262/multipage/indexed-collections.html#sec-array.prototype.filter)
-
-#### Practice task
-Predict the contents of `["SAVE", "OLD"].filter(async code => code === "SAVE")`. Rewrite it for an asynchronous `isValid(code)` check.
-
-> [!check] Both codes survive the original filter. For an array named `codes`, use `const valid = await Promise.all(codes.map(code => isValid(code)))`, then `codes.filter((_, i) => valid[i])`. Only SAVE remains when OLD fails eligibility.
-
-### A receipt loader has a try/catch. Why does a rejected promise bypass its fallback? {mid, id=return-await}
-In an async function, `return load()` hands the promise back to the caller and leaves the try block. With `return await load()`, a rejection throws while the local catch can still handle it. Use the latter when this function owns recovery.
-
-#### Practice task
-Assume `load()` returns a rejected promise. What does the caller receive before and after inserting `await`?
-
+#### How it works
 ```js
-async function receipt() {
+// ❌ broken
+await ids.forEach(async id => saveInvoice(id));
+// ✅ wait for all, report each
+const results = await Promise.allSettled(ids.map(id => saveInvoice(id)));
+showResults(results.map((r, i) => ({ id: ids[i], ...r })));
+```
+- Sequential is needed? Use `for (const id of ids) await save(id);`
+
+> [!real] A bulk editor showed "Saved" while 2 of 3 invoices were still in flight. One later failed and nobody knew.
+
+#### Senior follow-up
+**"1,000 items?"** Don't fire them all at once. Limit concurrency (`p-limit`) and batch.
+
+#### Practice task
+Hold B pending, resolve A, reject C (validation). What does the user see before and after B finishes?
+
+> [!check] Still "saving" while B is pending. After: A and B saved, C shows its error. Resubmitting sends only C.
+
+### How do you stop an old response from overwriting new data (account switch race)? {mid, id=account-switch-race}
+**Short answer:** Give each load a **request ID** (or AbortController). When a response arrives, **apply it only if it's still the latest**. Clear the old value on switch so it never flashes.
+
+> [!remember] You ask "what's in account A?" then "what's in B?". A's answer arrives **last**. Check **which question it answers** before you read it out.
+
+#### How it works
+```js
+let latest = 0;
+async function load(account) {
+  const id = ++latest;
+  show({ loading: true, balance: null });
   try {
-    return load();
-  } catch {
-    return "unavailable";
-  }
+    const b = await fetchBalance(account);
+    if (id === latest) show({ loading: false, balance: b });
+  } catch (e) { if (id === latest) show({ loading: false, error: e }); }
 }
 ```
 
-> [!check] Originally, awaiting receipt throws the rejection. After changing the line to `return await load()`, awaiting receipt yields the string "unavailable".
+> [!real] Banking apps briefly showing another account's balance is a serious trust issue, even if it's "just for a second".
 
-### Three widgets request the same exchange rate before the first response arrives. How can they share the work? {senior, id=inflight-promise}
-Cache the in-flight promise as soon as the first call starts. Key it by every input that changes the quote. Concurrent callers can await that promise, and removing it on settlement lets a later caller retry or fetch a fresh rate.
-
-#### Practice task
-Two USD-to-INR callers arrive before their shared request fails. A third arrives after cleanup. How many provider calls should a test observe, and which callers see the first failure?
-
-> [!check] Two provider calls in total. The first two callers share one rejection. The third starts a new request. Caching only the final value would let both initial calls reach the provider.
-
-### An upload fails, but its caller sees success after the spinner closes. What can finally override? {mid, id=finally-return}
-A return inside `finally` overrides an earlier return or throw. Use the block for cleanup. Let the result or error continue to the code that owns the upload outcome.
+#### Senior follow-up
+**"How do you test races?"** Use **controlled promises** (deferreds) you resolve in the order you choose, and assert on **every render**, not just the last one.
 
 #### Practice task
-Predict the result of this function, then change one line so the caller can display the storage error.
+Switch A → B. Resolve B (20), then A (900). What must never appear?
 
+> [!check] 900 and A's error. B shows loading → 20.
+
+### How do you de-duplicate identical in-flight requests? {senior, id=inflight-promise}
+**Short answer:** Store the **pending promise** in a Map by key. Concurrent callers share it. **Delete it on settle**, so failures aren't cached forever and the next call retries.
+
+> [!remember] Three people ask the same question; **one person goes to find out** and everyone waits for that answer. If the answer is "office closed", you don't put a sign up forever.
+
+#### How it works
 ```js
-function save() {
-  try {
-    throw new Error("Storage full");
-  } finally {
-    closeSpinner();
-    return "done";
-  }
+function makeQuoteReader(fetchQuote) {
+  const pending = new Map();
+  return pair => {
+    if (!pending.has(pair)) {
+      pending.set(pair, Promise.resolve().then(() => fetchQuote(pair))
+        .finally(() => pending.delete(pair)));
+    }
+    return pending.get(pair);
+  };
 }
 ```
 
-> [!check] Assuming closeSpinner succeeds, save returns "done". Remove `return "done"` and the spinner still closes, but the caller receives the original error.
+> [!real] This is how DataLoader, TanStack Query and SWR dedupe requests.
 
-## Data crossing an API
-
-### Two different shipment IDs become equal after JSON parsing. Where did their last digit go? {mid, id=large-json-ids}
-JavaScript numbers cannot represent every integer above `Number.MAX_SAFE_INTEGER` exactly. Send opaque IDs as strings and keep them as strings through parsing and lookup. Once digits have rounded away, converting the number back to text cannot recover them.
+#### Senior follow-up
+**"Per-user data?"** Scope the Map per account, or include the user in the key, or users see each other's prices.
 
 #### Practice task
-Parse `[9007199254740992,9007199254740993]` with JSON.parse and compare the two elements. Repeat with each ID quoted in the JSON.
+Two calls start together and fail. A third call comes after. How many provider calls?
 
-> [!check] The numeric values compare equal because the second rounds to the first. The quoted strings compare unequal and preserve both shipment identities.
+> [!check] 2: one shared, plus a fresh retry.
 
-### A profile PATCH should clear a nickname. Why does sending undefined leave it unchanged? {basic, id=json-patch-fields}
-JSON.stringify omits object properties whose values are undefined. If the API defines an absent field as “leave it alone” and null as “clear it,” the client must encode those two intentions differently.
+### Why does `array.filter(async x => ...)` keep everything? {mid, id=async-filter}
+**Short answer:** An async callback returns a **Promise**, and every Promise is **truthy**. `filter` doesn't wait. Resolve the checks first, then filter by the results.
 
-#### Practice task
-Serialize `{ nickname: undefined, phone: null, alerts: false }`. Under that API contract, which field is cleared, which is untouched and which is switched off?
+> [!remember] Asking "is this coupon valid?" and getting back an **envelope**. An envelope is always "something", so filter keeps it without opening it.
 
-> [!check] The payload is `{"phone":null,"alerts":false}`. Phone clears, nickname stays as it was, and alerts switches off.
+#### How it works
+```js
+const valid = await Promise.all(codes.map(c => isValid(c)));
+const kept = codes.filter((_, i) => valid[i]);
+```
+- Same trap: `some`, `every`, `find`, `reduce` with async callbacks.
 
-### A birthday saved as June 1 displays as May 31 in Los Angeles. Where did the day change? {mid, id=calendar-date}
-An ISO date-only string such as "2025-06-01" parses as midnight UTC when passed to Date. Formatting that instant in a time zone west of UTC can show the previous day. Keep a birthday as a calendar date throughout storage and display.
+> [!real] Expired coupons were accepted after an eligibility check became an API call.
 
-#### Practice task
-An API sends a birthday of "2025-06-01" and a concert start of "2025-06-01T00:00:00Z". What should a Los Angeles calendar show for each?
-
-> [!check] The birthday belongs on June 1. The concert begins at 5 p.m. on May 31 in Los Angeles. Only the concert identifies a specific instant shared across time zones.
-
-### A blank quantity field becomes a valid order for zero items. Which conversion did that? {basic, id=numeric-form-input}
-`Number("")` and `Number(" ")` both produce zero. Check for blank input before conversion, then enforce the field's numeric rules. For a quantity that permits zero, an explicit "0" must still pass.
+#### Senior follow-up
+**"Lint?"** `@typescript-eslint/no-misused-promises` catches this.
 
 #### Practice task
-Write a check for a form string that must contain ASCII digits and fit in a safe integer. Classify " ", "0", "2.5" and "3x".
+`["SAVE","OLD"].filter(async c => c === "SAVE")`?
 
-> [!check] Trim the string into `s`, then use `/^\d+$/.test(s) && Number.isSafeInteger(Number(s))`. Only "0" passes these four cases.
+> [!check] Both survive. Use the `Promise.all` version.
 
-## Collections and iteration
+### What is a closure? Why did one editor's autosave cancel another's? {mid, hot, id=fz4yuk}
+**Short answer:** A closure is a function that **remembers variables from where it was created**. One module-level `timer` was shared by both editors. Create a timer **per editor** inside a factory.
 
-### Renaming the first seat in a row renames all three. How did the seats get linked? {basic, id=array-fill-reference}
-`Array(3).fill({ label: "open" })` stores the same object in all three slots. Create each object in a separate factory call when each seat needs its own mutable state.
+> [!remember] A closure is a **backpack** a function carries. Two hikers sharing **one** backpack keep taking each other's water.
 
-#### Practice task
-Set the first label to "reserved". Predict all three labels, then write an initializer that changes only the first seat on the same edit.
+#### How it works
+```js
+function makeAutosave(save, delay = 300) {
+  let timer, draft;              // private per editor
+  return {
+    edit(d) { draft = d; clearTimeout(timer); timer = setTimeout(() => save(draft), delay); },
+    flush() { clearTimeout(timer); timer = null; return save(draft); },
+  };
+}
+```
 
-> [!check] With fill, all three read "reserved". With `Array.from({ length: 3 }, () => ({ label: "open" }))`, the labels after the edit are "reserved", "open", "open".
+> [!real] Debounce, throttle, memoize, private counters, React hooks — all closures.
 
-### The same customer arrives in two API pages. Why does a Set still count them twice? {basic, id=set-record-identity}
-A Set compares objects by reference. Separately parsed records have different references even when their customer IDs match. Decide which record wins and deduplicate by the stable customer ID.
-
-#### Practice task
-Read `{ id: "A", version: 3 }`, then a separately created `{ id: "A", version: 2 }`. Design the merge so an older page cannot replace a newer profile.
-
-> [!check] Use a Map keyed by ID. Insert if the ID is missing, or replace only when the incoming version is greater. The final map has one entry for A at version 3.
-
-### Sorting the leaderboard changes the original signup list. Which line caused the edit? {basic, id=sort-mutation}
-`sort()` reorders the original array. Make a sorted copy for the leaderboard, and use a numeric comparator for scores. A shallow array copy is enough when the operation only changes row order.
-
-#### Practice task
-With `const scores = [9, 80, 12]`, produce descending numeric order while keeping signup order available. What are the two arrays afterward?
-
-> [!check] Use `const ranked = [...scores].sort((a, b) => b - a)`. Ranked contains [80, 12, 9] and scores still contains [9, 80, 12].
-
-### A CSV preview shows the first three rows, then the download starts at row four. Why? {senior, id=iterator-consumption}
-A generator object carries a cursor. Calling `next()` moves that same cursor for every consumer holding it. For a repeatable source, create a fresh iterator for each pass. For a one-time stream, buffer the preview rows and replay them before the remainder.
+#### Senior follow-up
+**"Classic `var` loop bug?"** `for (var i...) setTimeout(() => log(i))` logs the last value. `let` creates a new binding per iteration.
 
 #### Practice task
-A one-time iterator yields A, B and C. The preview calls next twice. How can the download produce all three records without reopening the source?
+300 ms delay: edit A at 0, B at 100, close B at 150. Which saves happen?
 
-> [!check] Store A and B as the preview reads them. Write A and B once into the download, then continue the existing iterator to get C. Reading the remainder alone yields only C.
+> [!check] B saves at 150 (flush), A saves at 300, and there's no second B save at 400.
 
-## Browser requests and events
+### JavaScript is single-threaded — so how can two requests both book the last seat? {mid, id=reservation-await}
+**Short answer:** Every `await` is a **pause where other requests run**. Both read "1 left" before either writes. Make check-and-decrement **one atomic DB operation**.
 
-### An order lookup returns HTTP 404, but fetch skips your catch block. Which check is missing? {basic, id=fetch-status}
-An HTTP error response still fulfills the fetch promise with a Response. Inspect `response.ok` or a specific status before treating the body as order data. A network failure can reject before any Response exists. [Fetch Standard](https://fetch.spec.whatwg.org/#dom-response-ok)
+> [!remember] Two people check the fridge, both see **one cake**, both go to get a plate, both come back and grab it. Checking and taking must be **one move**.
 
-#### Practice task
-Choose a UI state for each outcome. One lookup returns 200 with valid order JSON, another returns 404, and a third fails offline with no cached response.
+#### How it works
+```sql
+UPDATE shows SET remaining = remaining - 1
+WHERE id = $1 AND remaining > 0;   -- check rowCount === 1, insert ticket in same transaction
+```
 
-> [!check] Show the order for 200, “Order not found” for 404 and a retryable connection error for the network rejection. Handle 404 before parsing an expected success payload.
+> [!real] Flash sales and ticketing oversell exactly like this under load.
 
-### Logging a fetch response makes the next JSON read fail. Who consumed the body? {mid, id=response-body}
-Response bodies are streams. Reading one with `text()` consumes it, so a later `json()` on the same response fails. For a normal JSON endpoint, parse once, log selected fields and pass the parsed value onward.
-
-#### Practice task
-A response contains `{"count":2}`. A developer calls `await response.text()` for diagnostics and then `await response.json()`. Predict the second result and rewrite the two reads as one.
-
-> [!check] The second read rejects with a TypeError. Use `const data = await response.json()`, log data.count, then return data.
-
-### Checkout reloads before an async coupon check finishes. When should the form cancel navigation? {mid, id=form-submit-default}
-Handle the form's submit event so keyboard and button submissions take the same path. Call `event.preventDefault()` before the first await. The browser dispatches the event synchronously and does not wait for an async listener to cancel navigation.
+#### Senior follow-up
+**"How do you test it?"** A barrier in the test double so both reads finish before either write. Assert **exactly one** booking and **one** ticket.
 
 #### Practice task
-A submit listener first awaits a coupon check and then calls preventDefault. Move one line and describe what the user sees when the coupon is invalid.
+Which two assertions catch the bug?
 
-> [!check] Call preventDefault first, then await the check. The user stays on the checkout page, sees the coupon error and can correct it without losing the cart.
+> [!check] Exactly one "booked" response and exactly one stored ticket.
 
-### A theme change updates the other tab, but the tab that saved it stays light. Why? {mid, id=storage-events}
-When localStorage changes, other documents sharing that storage area can receive a storage event. The document that wrote the value gets no such event. Apply the theme locally when saving, then use the event to synchronize other tabs. [HTML web storage](https://html.spec.whatwg.org/multipage/webstorage.html#the-storage-event)
+## Client and API contracts
+
+### How do you paginate an API correctly (GitHub `Link` header)? {mid, id=github-page-links}
+**Short answer:** Follow the `rel="next"` URL until it disappears. **Don't stop because a page looked short.** Save a checkpoint after each page is written, and upsert by ID so replays are safe. [GitHub docs](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api)
+
+> [!remember] Reading a book: keep turning pages until there's **no "next page"**, and keep a **bookmark** so a nap doesn't make you start over.
+
+#### How it works
+- Default page size is often 30. "Import done with only 30 rows" means you never followed `next`.
+- Upsert by ID, so re-reading a page doesn't duplicate.
+
+> [!real] Imports of issues, Stripe lists, Shopify products — all cursor/link pagination.
+
+#### Senior follow-up
+**"Crash mid-import?"** Resume from the last committed `nextUrl`. Mark the run complete only after the last page.
 
 #### Practice task
-Two same-origin tabs share localStorage and start in light mode. Tab A changes the stored value to dark. Name the update path that should repaint each tab.
+Page A (1, 2) → B (2, 3, no next). Crash after writing B, before its checkpoint. What happens on restart?
 
-> [!check] A's settings handler applies dark mode immediately. B's storage listener sees the changed theme key and applies dark mode there. Both can call the same rendering function.
+> [!check] Re-fetch B. Upserts leave 1, 2, 3 exactly once.
+
+### How should a client handle `429 Too Many Requests`? {senior, id=slack-workspace-retry}
+**Short answer:** Read `Retry-After` and pause **only that key** (that workspace + method), not the whole worker. Share the cooldown if several workers use one quota. [Slack docs](https://docs.slack.dev/apis/web-api/rate-limits/)
+
+> [!remember] One shop says "come back in 4 minutes". **That doesn't close every shop in town.**
+
+#### How it works
+- Schedule `nextAllowedAt[key] = now + retryAfter * 1000`.
+- No `Retry-After`? Use exponential backoff with **jitter** (random spread so clients don't retry together).
+
+> [!real] A global `sleep()` on 429 stalled sync for every customer because of one noisy workspace.
+
+#### Senior follow-up
+**"Test it?"** A fake clock: assert still queued at 3,999 ms, eligible at 4,000 ms.
+
+#### Practice task
+A's `users.list` gets `Retry-After: 4`. What else can run?
+
+> [!check] Other methods and workspace B run. A's `users.list` waits 4 s.
+
+### How do you handle fetch errors properly? {basic, id=fetch-status}
+**Short answer:** `fetch` **only rejects on network failure**. A 404 or 500 **resolves** normally. Check `response.ok`/`status` **before** `response.json()`. [Fetch spec](https://fetch.spec.whatwg.org/#dom-response-ok)
+
+> [!remember] The post office **delivered a letter** saying "address not found". The delivery worked (resolved); the **content** is bad news (404).
+
+#### How it works
+```js
+let res;
+try { res = await fetch(url); } catch { return showOffline(); }   // network
+if (res.status === 404) return showNotFound();
+if (!res.ok) return showServerError(res.status);
+const data = await res.json(); // can still throw on bad JSON
+```
+
+> [!real] An app said "Retry" for deleted orders and "Not found" when offline, both backwards.
+
+#### Senior follow-up
+**"Timeouts?"** `fetch(url, { signal: AbortSignal.timeout(8000) })`.
+
+#### Practice task
+An HTML 404, a 200 with bad JSON, and a rejected fetch. Which state for each?
+
+> [!check] Not found, invalid response, and offline with retry.
+
+### Why does sending `undefined` in a PATCH not clear a field? {basic, id=json-patch-fields}
+**Short answer:** `JSON.stringify` **drops** keys whose value is `undefined`. To clear a field, send `null`. Absent = "leave it", null = "clear it".
+
+> [!remember] `undefined` is **not filling in the box** on a form. `null` is **writing "none"** in it.
+
+#### How it works
+```js
+JSON.stringify({ nickname: undefined, phone: null, alerts: false });
+// '{"phone":null,"alerts":false}'
+```
+- Also lost: functions, Symbols. `NaN`/`Infinity` become `null`. Dates become strings.
+
+> [!real] Users couldn't remove their nickname because the form sent `undefined`.
+
+#### Senior follow-up
+**"Standard?"** JSON Merge Patch (RFC 7396) defines exactly this: null = delete.
+
+#### Practice task
+Serialize `{ nickname: undefined, phone: null, alerts: false }`.
+
+> [!check] `{"phone":null,"alerts":false}`. Phone cleared, nickname untouched, alerts off.
+
+### Why do two big IDs become equal after `JSON.parse`? {mid, id=large-json-ids}
+**Short answer:** JS numbers are 64-bit floats. Integers above **2⁵³−1** (`Number.MAX_SAFE_INTEGER`) lose precision. **Send IDs as strings.**
+
+> [!remember] A ruler marked only every 2 mm: two things 1 mm apart **get the same reading**.
+
+#### How it works
+```js
+JSON.parse('[9007199254740992,9007199254740993]'); // both 9007199254740992
+```
+- Use `BigInt` for maths. Use strings for identifiers.
+
+> [!real] Twitter/X API returns `id_str` alongside `id` for exactly this reason.
+
+#### Senior follow-up
+**"Can you fix it after parsing?"** No. The digits are gone. Fix the API contract.
+
+#### Practice task
+Compare the two parsed numbers, then the quoted versions.
+
+> [!check] Numbers are equal (wrong). Strings differ (correct).
+
+### Why does a June 1 birthday show as May 31? {mid, id=calendar-date}
+**Short answer:** `new Date("2025-06-01")` is **midnight UTC**. In Los Angeles (UTC−7) that's May 31, 5 pm. A birthday is a **calendar date**, not a moment in time. Don't turn it into a `Date`.
+
+> [!remember] A birthday is like **"Christmas Day"**: the same date everywhere. A concert start is **"the moment the band plays"**: different clock times around the world.
+
+#### How it works
+- Store and display date-only values as `"YYYY-MM-DD"` strings (or `Temporal.PlainDate`).
+- Store instants in UTC ISO format with `Z`, and display in the user's time zone.
+
+> [!real] Insurance policies, birthdays and due dates "off by one day" for US users.
+
+#### Senior follow-up
+**"Gotcha?"** `"2025-06-01"` parses as UTC, but `"2025-06-01T00:00"` (no Z) parses as **local** time.
+
+#### Practice task
+Birthday `"2025-06-01"` and concert `"2025-06-01T00:00:00Z"` in LA?
+
+> [!check] Birthday: June 1. Concert: May 31, 5 pm.
+
+### Why does an empty quantity field become 0? {basic, id=numeric-form-input}
+**Short answer:** `Number("")` and `Number(" ")` are **0**. Check for blank first, then validate the format.
+
+> [!remember] An **empty glass** isn't "zero millilitres ordered". It's **"didn't order"**.
+
+#### How it works
+```js
+const s = input.trim();
+const ok = /^\d+$/.test(s) && Number.isSafeInteger(Number(s));
+```
+- `parseInt("3x")` → 3 (too lenient). `Number("3x")` → NaN. `Number("")` → 0.
+
+> [!real] Blank quantity fields created zero-item orders that crashed fulfilment.
+
+#### Senior follow-up
+**"`isNaN` vs `Number.isNaN`?"** The global `isNaN("abc")` coerces first (true). `Number.isNaN` doesn't.
+
+#### Practice task
+Classify `" "`, `"0"`, `"2.5"`, `"3x"`.
+
+> [!check] Only `"0"` passes.
+
+## Working with application data
+
+### How do you join two big lists efficiently in JS? {mid, id=join-orders-by-id}
+**Short answer:** Build a **Map** from one list (O(n)), then look up each item of the other (O(1) each). Total is O(n + m), instead of O(n × m) with `find` inside `map`.
+
+> [!remember] Don't search the whole phone book for every name. **Build an index once**, then jump straight to the page.
+
+#### How it works
+```js
+const names = new Map(customers.map(c => [c.id, c.name]));
+return orders.map(o => ({ ...o, customerName: names.get(o.customerId) ?? 'Unknown customer' }));
+```
+
+> [!real] 10,000 orders × 10,000 customers with `.find` = 100M comparisons, so the tab froze. With a Map: about 20k operations.
+
+#### Senior follow-up
+**"Object vs Map?"** Map keeps key types, has no prototype keys (`"constructor"`), and is faster for frequent add/delete.
+
+#### Practice task
+Orders 8, 9, 10 → customers B, X, B. Only B (Bea) exists.
+
+> [!check] Bea, Unknown customer, Bea, in the original order.
+
+### How do you merge live updates with paginated data without reverting edits? {mid, id=set-record-identity}
+**Short answer:** Key records by **stable ID** and keep the one with the **higher revision** (version or updated_at). Order of arrival stops mattering.
+
+> [!remember] Two copies of the same document arrive. **Keep the one with the later version number**, whichever arrived first.
+
+#### How it works
+```js
+function upsert(map, row) {
+  const cur = map.get(row.id);
+  if (!cur || cur.rev < row.rev) map.set(row.id, row);
+}
+```
+- Idempotent: duplicate deliveries are harmless.
+
+> [!real] WebSocket updates racing with REST pagination in CRMs and chat apps.
+
+#### Senior follow-up
+**"Test?"** Apply the same events in reverse order and assert the same final state.
+
+#### Practice task
+A/4, then live A/6, page A/5 + B/1, duplicate A/6. Final?
+
+> [!check] A/6 and B/1.
+
+### Shallow vs deep copy — why did "Cancel" still change the saved cart? {basic, hot, id=5i5s2k}
+**Short answer:** `{ ...cart }` copies **only the top level**. `cart.lines` still points to the **same array and objects**. Copy each level you change (or use `structuredClone`).
+
+> [!remember] Photocopying a folder's **cover page** but keeping the **same papers inside**. Write on a paper and it's changed in both folders.
+
+#### How it works
+```js
+const changeQuantity = (cart, lineId, quantity) => ({
+  ...cart,
+  lines: cart.lines.map(l => l.id === lineId ? { ...l, quantity } : l),
+});
+```
+- `structuredClone(obj)` makes a full deep copy (no functions).
+
+> [!real] Redux and React rely on immutable updates. Mutation breaks undo, memo and change detection.
+
+#### Senior follow-up
+**"Immer?"** Lets you write "mutating" code that produces immutable copies.
+
+#### Practice task
+Edit B from 2 → 5 in the draft. Saved B? Is A shared?
+
+> [!check] Saved B stays 2, draft B is 5, and A can stay the same object.
+
+### How do you make an event reducer safe against replays? {mid, id=z63q5w}
+**Short answer:** **Deduplicate by event ID** (not order ID), then apply each event's effect once. Persist the processed IDs alongside the totals.
+
+> [!remember] A **ticket stub**: once torn, the same ticket can't get in again. But **two different tickets** for the same family both count.
+
+#### How it works
+```js
+const seen = new Set();
+for (const e of events) {
+  if (seen.has(e.id)) continue; seen.add(e.id);
+  total += e.type === 'capture' ? e.cents : -e.cents;
+}
+```
+
+> [!real] Kafka/webhook redelivery doubled daily sales reports.
+
+#### Senior follow-up
+**"Incremental?"** Save the event ID and its contribution in the **same transaction** as the total update.
+
+#### Practice task
+C1 +1000, R1 −300, R1 replay, R2 −200.
+
+> [!check] Keys C1, R1, R2. Total = 500 cents.
+
+### Why did my CSV download skip the first three rows? {senior, id=iterator-consumption}
+**Short answer:** Generators and iterators are **one-pass cursors**. The preview called `next()` three times, so the download continued from row 4. Buffer the preview rows or create a new iterator.
+
+> [!remember] A **tape measure** reeled out to 3 m: the next person starts at 3 m unless you **rewind** (a new iterator) or **write down** what you read (a buffer).
+
+#### How it works
+- Arrays are re-iterable. Generators, streams and `response.body` are not.
+- Replay pattern: `yield* preview; yield* rest`.
+
+> [!real] Node streams and `fetch` bodies can only be read once. "body used already" errors.
+
+#### Senior follow-up
+**"Clone a fetch response?"** `res.clone()` before reading, if two consumers need it.
+
+#### Practice task
+A one-time iterator gives A, B, C. The preview read 2. How does the download get all three?
+
+> [!check] Write the buffered A, B, then continue the iterator for C.
+
+## Debugging in the browser
+
+### Debounce vs throttle — and how do you find what delays a tap? {mid, hot, id=1239jy}
+**Short answer:** **Debounce** = run **after** activity stops. **Throttle** = run **at most every N ms** during activity. Find delays with a **Performance trace**: look at what blocks the main thread before the handler starts (INP). [redBus case study](https://web.dev/case-studies/redbus-inp)
+
+> [!remember] Debounce = a lift waiting **until people stop entering** before closing. Throttle = a **bus every 10 minutes** however many people arrive.
+
+#### How it works
+- Search box → debounce. Scroll progress or resize → throttle (or `requestAnimationFrame`).
+- INP (Interaction to Next Paint) = input delay + processing + presentation.
+
+> [!real] redBus found scroll handlers delaying date taps and improved INP by reducing that work.
+
+#### Senior follow-up
+**"Passive listeners?"** `{ passive: true }` on scroll/touch lets the browser scroll without waiting for JS.
+
+#### Practice task
+A tap waits 160 ms behind scroll work and the handler is 4 ms. Which fix?
+
+> [!check] Throttle the scroll work. Measure input delay before and after. Optimizing the 4 ms handler won't help.
+
+### Microtasks vs macrotasks — why didn't my spinner appear? {mid, hot, id=c6fv0g}
+**Short answer:** `await Promise.resolve()` is a **microtask**. The browser drains **all** microtasks before painting. To let it paint, yield a **macrotask** (`setTimeout(0)`, `scheduler.yield()`) or use a Web Worker.
+
+> [!remember] Microtasks are **"one more thing before you go"** requests. The browser won't leave (paint) until **all** of them are done. A macrotask is **"come back tomorrow"**, so it can leave in between.
+
+#### How it works
+- Order: sync code → all microtasks (promises, `queueMicrotask`) → render → next macrotask.
+- `console.log(1); setTimeout(()=>log(2)); Promise.resolve().then(()=>log(3)); log(4)` → **1 4 3 2**.
+
+> [!real] Ten 12 ms validation batches with `await` between them still froze the page for 120 ms.
+
+#### Senior follow-up
+**"Best tool?"** `scheduler.yield()` (Chromium) keeps your priority, while `setTimeout` goes to the back of the queue.
+
+#### Practice task
+What do you look for in the trace after switching to `setTimeout` yields?
+
+> [!check] Paints and input handlers appear between chunks.
+
+### How do you find and fix a memory/listener leak? {mid, hot, id=1m9x2w}
+**Short answer:** Listeners on long-lived objects (`window`, `document`) keep handlers and their closures alive. `removeEventListener` must get the **exact same function**. `.bind()` creates a new one each time. [Chrome DevTools](https://developer.chrome.com/docs/devtools/memory-problems)
+
+> [!remember] Giving a key to every guest and **never collecting them back**. Each one can still open the door (Escape fires 10 times).
+
+#### How it works
+```js
+function listenForEscape(target, close) {
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  target.addEventListener('keydown', onKey);
+  return () => target.removeEventListener('keydown', onKey);
+}
+```
+- Or use an `AbortController`: `addEventListener(type, fn, { signal })`, then `abort()` removes them all.
+- Heap snapshots → "Detached" DOM nodes → retainers.
+
+> [!real] SPAs that open and close modals all day grow to gigabytes of memory.
+
+#### Senior follow-up
+**"Other leak sources?"** Intervals never cleared, global caches, closures holding big data, observers never disconnected.
+
+#### Practice task
+Open and close 10 times, open once more, press Escape. Then close and press again.
+
+> [!check] 1 call while open, 0 after closing.
+
+### Why does a lazy-loaded route break in an old tab after deploy? {senior, id=missing-route-chunk}
+**Short answer:** The old tab requests `editor.71.js`, but the deploy **deleted old hashed chunks**, so you get 404 ("Failed to fetch dynamically imported module"). Keep old assets for a while and recover with a reload. [Vite docs](https://vite.dev/guide/build.html#load-error-handling)
+
+> [!remember] An old **menu** in a customer's hand lists a dish the kitchen **stopped making this morning**. Keep cooking it for a day, or hand them the new menu politely.
+
+#### How it works
+- Keep previous builds' assets (S3/CDN) for days.
+- Catch `vite:preloadError` → save drafts → reload once (avoid loops).
+- Serve `index.html` with `Cache-Control: no-cache`.
+
+> [!real] A common error-tracker spike right after every deploy.
+
+#### Senior follow-up
+**"Prevent reload loops?"** Store a "reloaded at" flag in sessionStorage and don't reload twice within a minute.
+
+#### Practice task
+An old tab with an unsaved draft requests a deleted chunk. Recovery path?
+
+> [!check] Keep the old assets. Otherwise save the draft, reload once into the new build, restore the draft.
+
+### Why does `preventDefault()` after `await` not stop the form submit? {mid, id=form-submit-default}
+**Short answer:** Event dispatch is **synchronous**. By the time your `await` resumes, the browser has **already navigated**. Call `preventDefault()` **first**, then do async work.
+
+> [!remember] Shouting "stop the train!" **after** it's left the station.
+
+#### How it works
+```js
+form.addEventListener('submit', async e => {
+  e.preventDefault();               // first line
+  if (!(await checkCoupon())) return showError();
+  form.submit();                     // or fetch()
+});
+```
+- Listen to `submit`, not button `click`, so the Enter key is covered too.
+
+> [!real] Checkout reloaded and lost the cart whenever a coupon check was slow.
+
+#### Senior follow-up
+**"Double submits?"** Disable the button while pending, plus an idempotency key on the server.
+
+#### Practice task
+Move one line. What does the user see with an invalid coupon?
+
+> [!check] They stay on the page and see the coupon error. The cart is kept.
+
+### What is event delegation? {mid, id=6djrjv}
+**Short answer:** Put **one listener on a stable parent** and use `event.target.closest(selector)` to find which child was clicked. It works for rows added later.
+
+> [!remember] One **receptionist at the building entrance** instead of a guard at every new office door.
+
+#### How it works
+```js
+table.addEventListener('click', e => {
+  const btn = e.target.closest('[data-action="delete"]');
+  if (!btn || !table.contains(btn)) return;
+  remove(btn.closest('tr').dataset.id);
+});
+```
+- Relies on bubbling. `focus`/`blur` don't bubble, so use `focusin`/`focusout`.
+
+> [!real] React attaches one listener at the root, which is delegation under the hood.
+
+#### Senior follow-up
+**"Capture vs bubble?"** Capture goes top-down first, then bubbling goes bottom-up. `stopPropagation` can break delegated handlers.
+
+#### Practice task
+Click an icon inside the Delete button, then a plain cell.
+
+> [!check] The icon → Delete for that row. The plain cell → nothing.
