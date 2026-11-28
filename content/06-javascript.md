@@ -130,3 +130,160 @@ Delegate clicks from a stable ancestor. Use the event target's closest matching 
 Click an icon nested inside a row's Delete button, then click a plain cell. Which clicks dispatch an action?
 
 > [!check] The nested icon resolves to its button and acts on that row. The plain cell has no matching action and is ignored.
+
+## Promises in production
+
+### An expired coupon passes a filter after its eligibility check becomes async. Why? {mid, id=async-filter}
+`filter` decides immediately whether to keep each item. An async callback returns a promise object, which is truthy even when it will fulfill with false. For a small batch, await the eligibility results first, then filter using those booleans. [ECMAScript array filtering](https://tc39.es/ecma262/multipage/indexed-collections.html#sec-array.prototype.filter)
+
+#### Practice task
+Predict the contents of `["SAVE", "OLD"].filter(async code => code === "SAVE")`. Rewrite it for an asynchronous `isValid(code)` check.
+
+> [!check] Both codes survive the original filter. For an array named `codes`, use `const valid = await Promise.all(codes.map(code => isValid(code)))`, then `codes.filter((_, i) => valid[i])`. Only SAVE remains when OLD fails eligibility.
+
+### A receipt loader has a try/catch. Why does a rejected promise bypass its fallback? {mid, id=return-await}
+In an async function, `return load()` hands the promise back to the caller and leaves the try block. With `return await load()`, a rejection throws while the local catch can still handle it. Use the latter when this function owns recovery.
+
+#### Practice task
+Assume `load()` returns a rejected promise. What does the caller receive before and after inserting `await`?
+
+```js
+async function receipt() {
+  try {
+    return load();
+  } catch {
+    return "unavailable";
+  }
+}
+```
+
+> [!check] Originally, awaiting receipt throws the rejection. After changing the line to `return await load()`, awaiting receipt yields the string "unavailable".
+
+### Three widgets request the same exchange rate before the first response arrives. How can they share the work? {senior, id=inflight-promise}
+Cache the in-flight promise as soon as the first call starts. Key it by every input that changes the quote. Concurrent callers can await that promise, and removing it on settlement lets a later caller retry or fetch a fresh rate.
+
+#### Practice task
+Two USD-to-INR callers arrive before their shared request fails. A third arrives after cleanup. How many provider calls should a test observe, and which callers see the first failure?
+
+> [!check] Two provider calls in total. The first two callers share one rejection. The third starts a new request. Caching only the final value would let both initial calls reach the provider.
+
+### An upload fails, but its caller sees success after the spinner closes. What can finally override? {mid, id=finally-return}
+A return inside `finally` overrides an earlier return or throw. Use the block for cleanup. Let the result or error continue to the code that owns the upload outcome.
+
+#### Practice task
+Predict the result of this function, then change one line so the caller can display the storage error.
+
+```js
+function save() {
+  try {
+    throw new Error("Storage full");
+  } finally {
+    closeSpinner();
+    return "done";
+  }
+}
+```
+
+> [!check] Assuming closeSpinner succeeds, save returns "done". Remove `return "done"` and the spinner still closes, but the caller receives the original error.
+
+## Data crossing an API
+
+### Two different shipment IDs become equal after JSON parsing. Where did their last digit go? {mid, id=large-json-ids}
+JavaScript numbers cannot represent every integer above `Number.MAX_SAFE_INTEGER` exactly. Send opaque IDs as strings and keep them as strings through parsing and lookup. Once digits have rounded away, converting the number back to text cannot recover them.
+
+#### Practice task
+Parse `[9007199254740992,9007199254740993]` with JSON.parse and compare the two elements. Repeat with each ID quoted in the JSON.
+
+> [!check] The numeric values compare equal because the second rounds to the first. The quoted strings compare unequal and preserve both shipment identities.
+
+### A profile PATCH should clear a nickname. Why does sending undefined leave it unchanged? {basic, id=json-patch-fields}
+JSON.stringify omits object properties whose values are undefined. If the API defines an absent field as “leave it alone” and null as “clear it,” the client must encode those two intentions differently.
+
+#### Practice task
+Serialize `{ nickname: undefined, phone: null, alerts: false }`. Under that API contract, which field is cleared, which is untouched and which is switched off?
+
+> [!check] The payload is `{"phone":null,"alerts":false}`. Phone clears, nickname stays as it was, and alerts switches off.
+
+### A birthday saved as June 1 displays as May 31 in Los Angeles. Where did the day change? {mid, id=calendar-date}
+An ISO date-only string such as "2025-06-01" parses as midnight UTC when passed to Date. Formatting that instant in a time zone west of UTC can show the previous day. Keep a birthday as a calendar date throughout storage and display.
+
+#### Practice task
+An API sends a birthday of "2025-06-01" and a concert start of "2025-06-01T00:00:00Z". What should a Los Angeles calendar show for each?
+
+> [!check] The birthday belongs on June 1. The concert begins at 5 p.m. on May 31 in Los Angeles. Only the concert identifies a specific instant shared across time zones.
+
+### A blank quantity field becomes a valid order for zero items. Which conversion did that? {basic, id=numeric-form-input}
+`Number("")` and `Number(" ")` both produce zero. Check for blank input before conversion, then enforce the field's numeric rules. For a quantity that permits zero, an explicit "0" must still pass.
+
+#### Practice task
+Write a check for a form string that must contain ASCII digits and fit in a safe integer. Classify " ", "0", "2.5" and "3x".
+
+> [!check] Trim the string into `s`, then use `/^\d+$/.test(s) && Number.isSafeInteger(Number(s))`. Only "0" passes these four cases.
+
+## Collections and iteration
+
+### Renaming the first seat in a row renames all three. How did the seats get linked? {basic, id=array-fill-reference}
+`Array(3).fill({ label: "open" })` stores the same object in all three slots. Create each object in a separate factory call when each seat needs its own mutable state.
+
+#### Practice task
+Set the first label to "reserved". Predict all three labels, then write an initializer that changes only the first seat on the same edit.
+
+> [!check] With fill, all three read "reserved". With `Array.from({ length: 3 }, () => ({ label: "open" }))`, the labels after the edit are "reserved", "open", "open".
+
+### The same customer arrives in two API pages. Why does a Set still count them twice? {basic, id=set-record-identity}
+A Set compares objects by reference. Separately parsed records have different references even when their customer IDs match. Decide which record wins and deduplicate by the stable customer ID.
+
+#### Practice task
+Read `{ id: "A", version: 3 }`, then a separately created `{ id: "A", version: 2 }`. Design the merge so an older page cannot replace a newer profile.
+
+> [!check] Use a Map keyed by ID. Insert if the ID is missing, or replace only when the incoming version is greater. The final map has one entry for A at version 3.
+
+### Sorting the leaderboard changes the original signup list. Which line caused the edit? {basic, id=sort-mutation}
+`sort()` reorders the original array. Make a sorted copy for the leaderboard, and use a numeric comparator for scores. A shallow array copy is enough when the operation only changes row order.
+
+#### Practice task
+With `const scores = [9, 80, 12]`, produce descending numeric order while keeping signup order available. What are the two arrays afterward?
+
+> [!check] Use `const ranked = [...scores].sort((a, b) => b - a)`. Ranked contains [80, 12, 9] and scores still contains [9, 80, 12].
+
+### A CSV preview shows the first three rows, then the download starts at row four. Why? {senior, id=iterator-consumption}
+A generator object carries a cursor. Calling `next()` moves that same cursor for every consumer holding it. For a repeatable source, create a fresh iterator for each pass. For a one-time stream, buffer the preview rows and replay them before the remainder.
+
+#### Practice task
+A one-time iterator yields A, B and C. The preview calls next twice. How can the download produce all three records without reopening the source?
+
+> [!check] Store A and B as the preview reads them. Write A and B once into the download, then continue the existing iterator to get C. Reading the remainder alone yields only C.
+
+## Browser requests and events
+
+### An order lookup returns HTTP 404, but fetch skips your catch block. Which check is missing? {basic, id=fetch-status}
+An HTTP error response still fulfills the fetch promise with a Response. Inspect `response.ok` or a specific status before treating the body as order data. A network failure can reject before any Response exists. [Fetch Standard](https://fetch.spec.whatwg.org/#dom-response-ok)
+
+#### Practice task
+Choose a UI state for each outcome. One lookup returns 200 with valid order JSON, another returns 404, and a third fails offline with no cached response.
+
+> [!check] Show the order for 200, “Order not found” for 404 and a retryable connection error for the network rejection. Handle 404 before parsing an expected success payload.
+
+### Logging a fetch response makes the next JSON read fail. Who consumed the body? {mid, id=response-body}
+Response bodies are streams. Reading one with `text()` consumes it, so a later `json()` on the same response fails. For a normal JSON endpoint, parse once, log selected fields and pass the parsed value onward.
+
+#### Practice task
+A response contains `{"count":2}`. A developer calls `await response.text()` for diagnostics and then `await response.json()`. Predict the second result and rewrite the two reads as one.
+
+> [!check] The second read rejects with a TypeError. Use `const data = await response.json()`, log data.count, then return data.
+
+### Checkout reloads before an async coupon check finishes. When should the form cancel navigation? {mid, id=form-submit-default}
+Handle the form's submit event so keyboard and button submissions take the same path. Call `event.preventDefault()` before the first await. The browser dispatches the event synchronously and does not wait for an async listener to cancel navigation.
+
+#### Practice task
+A submit listener first awaits a coupon check and then calls preventDefault. Move one line and describe what the user sees when the coupon is invalid.
+
+> [!check] Call preventDefault first, then await the check. The user stays on the checkout page, sees the coupon error and can correct it without losing the cart.
+
+### A theme change updates the other tab, but the tab that saved it stays light. Why? {mid, id=storage-events}
+When localStorage changes, other documents sharing that storage area can receive a storage event. The document that wrote the value gets no such event. Apply the theme locally when saving, then use the event to synchronize other tabs. [HTML web storage](https://html.spec.whatwg.org/multipage/webstorage.html#the-storage-event)
+
+#### Practice task
+Two same-origin tabs share localStorage and start in light mode. Tab A changes the stored value to dark. Name the update path that should repaint each tab.
+
+> [!check] A's settings handler applies dark mode immediately. B's storage listener sees the changed theme key and applies dark mode there. Both can call the same rendering function.
