@@ -17,7 +17,12 @@ blurb: Types vanish at runtime, unions model real states, generics keep informat
 ## Basics
 
 ### Why can TypeScript code compile but still get a string where you typed `number`? {basic, hot, id=igc2qm}
-**Short answer:** TypeScript types are **erased at runtime**. `res.json() as Order` is a **promise to the compiler**, not a check. Validate external data at the boundary (Zod, Valibot, io-ts).
+**Key terms**
+- **Type erasure:** TypeScript types are removed when compiling to JavaScript, so they don't exist at runtime.
+- **Type assertion (`as`):** telling the compiler "trust me, this is type X". No check is performed.
+- **Runtime validation (Zod, Valibot):** code that actually checks the data's shape at runtime and produces a typed value.
+
+**Answer:** TypeScript types are **erased at runtime**. `res.json() as Order` is a **promise to the compiler**, not a check. Validate external data at the boundary (Zod, Valibot, io-ts).
 
 > [!remember] A type annotation is a **label on a box**. Writing "eggs" on a box doesn't stop someone putting rocks in it. **Open it and check** at the door.
 
@@ -40,7 +45,10 @@ Integer cents required. Classify `1200`, `"1200"`, `12.5`.
 > [!check] Only `1200` passes. The string fails on type, `12.5` fails on integer.
 
 ### `interface` vs `type` — when do you use each? {basic, hot, id=hrkty9}
-**Short answer:** **interface** for object shapes others may **extend or merge** (plugin registries, public APIs). **type** for **unions**, tuples, mapped and conditional types. Otherwise it's mostly team preference.
+**Definitions**
+- **`interface`:** declares the shape of an object. It can be **extended** and **merged** (declaring it twice combines the declarations).
+- **`type` alias:** gives a name to **any type**: object shapes, unions, tuples, primitives, mapped and conditional types. It cannot be merged.
+- **Key difference:** use interfaces for extendable object contracts, and type aliases for unions and type transformations.
 
 > [!remember] An interface is a **form with an "add more fields" section**: others can extend it. A type alias is a **fixed menu of options** (A or B or C).
 
@@ -61,10 +69,11 @@ Add an image plugin and a failed result with an error code. Which goes where?
 > [!check] The plugin merges into the interface. Failed is a union member.
 
 ### `any` vs `unknown` vs `never`? {mid, hot, id=18lj0y}
-**Short answer:**
-- `any` disables checking.
-- `unknown` means "could be anything, **prove it** before use".
-- `never` means "this can't happen" (used for exhaustive checks).
+**Definitions**
+- **`any`:** turns off type checking for that value. Anything is allowed.
+- **`unknown`:** the type-safe "could be anything". You must **narrow** it (with a check) before using it.
+- **`never`:** a type with **no possible values**. Used for code that can't be reached and for exhaustive checks.
+- **Key difference:** `any` trusts everything, `unknown` trusts nothing until checked, and `never` means "this should be impossible".
 
 > [!remember] `any` = **turning off the smoke alarm**. `unknown` = **a sealed parcel you must inspect**. `never` = **a door that should be bricked up**. If code reaches it, something's wrong.
 
@@ -91,7 +100,12 @@ function handle(msg: unknown) {
 > [!check] Only the valid message.
 
 ### Why does `mode: "batch"` become `string`, and how does `as const` fix it? {basic, id=j5w9xh}
-**Short answer:** Object properties are mutable, so TS **widens** `"batch"` to `string`. `as const` makes it `readonly` and keeps the literal `"batch"`.
+**Key terms**
+- **Literal type:** a type that is one exact value, e.g. `"batch"` or `42`.
+- **Type widening:** TypeScript inferring a general type (`string`) instead of the literal (`"batch"`) for mutable locations such as object properties.
+- **`as const` (const assertion):** makes the value deeply `readonly` and keeps literal types.
+
+**Answer:** Object properties are mutable, so TS **widens** `"batch"` to `string`. `as const` makes it `readonly` and keeps the literal `"batch"`.
 
 > [!remember] Writing in **pencil** (could change, so "some string") vs **pen** (`as const`: it's exactly "batch").
 
@@ -116,7 +130,9 @@ Inferred type of `mode` with and without `as const`?
 ## Advanced Types
 
 ### What are generics? Give a real example. {mid, hot, id=65gbmy}
-**Short answer:** Generics are **type parameters**. Write the code once, keep the specific type. `Page<Order>` still knows its rows are `Order`s.
+**Definition:** **Generics** are type parameters (`<T>`) that let one function, class or type work with **many types** while keeping the specific type information. `Array<string>` and `Page<Order>` are generic types filled in with a concrete type.
+
+**Answer:** `type Page<T> = { rows: T[]; next: string | null }`, so a `Page<Order>` still knows its rows are `Order`.
 
 > [!remember] A **labelled storage box**: the box design is the same, but the label says what's inside, so you know what you'll get when you open it.
 
@@ -141,7 +157,7 @@ Map `Page<Order>` to IDs. Output type and cursor?
 > [!check] `Page<string>`, same `next` cursor.
 
 ### What is type narrowing? {mid, hot, id=1uz4mc}
-**Short answer:** TS **shrinks a type** based on checks: `typeof`, `in`, `instanceof`, equality on a tag field, or custom type guards. Inside the branch you get the precise type.
+**Definition:** **Type narrowing** is TypeScript refining a broad type (a union) into a **more specific type** inside a code branch, based on a runtime check: `typeof`, `instanceof`, `in`, an equality check on a tag field, or a user-defined type guard (`x is T`).
 
 > [!remember] A **sorting hat**: once it says "this is a shipped event", you can safely reach for the tracking number.
 
@@ -163,7 +179,9 @@ An object says `shipped` but has no tracking. Accept it?
 > [!check] No. A tag alone doesn't prove the fields exist.
 
 ### What are discriminated unions, and how do they "make illegal states unrepresentable"? {senior, hot, id=dnhrmx}
-**Short answer:** Each state is its own shape with a literal tag. **"Paid" requires a receipt**, so you literally can't create a paid object without one. Add `never` exhaustive checks so new states can't be forgotten.
+**Definition:** A **discriminated (tagged) union** is a union of object types that all share one **literal "tag" property** (e.g. `status: 'paid' | 'failed'`). Checking the tag tells TypeScript exactly which shape you have.
+
+**Answer:** Give each state its own shape: `{ status: 'paid'; receiptUrl: string }` makes the receipt required, so a paid object without one won't compile.
 
 > [!remember] **Different forms for different jobs**: a "paid" form has a mandatory receipt box. One giant form with every box optional lets people submit nonsense.
 
@@ -187,7 +205,10 @@ Add `refunded`. What does the compiler do?
 > [!check] Errors in every exhaustive switch until `refunded` is handled.
 
 ### Utility types: why is `Partial<User>` wrong for a PATCH body? {mid, hot, id=1yf291}
-**Short answer:** `Partial<User>` makes **every** field optional, including `id` and `role`. Pick the editable fields first: `Partial<Pick<User, 'name' | 'avatar'>>`.
+**Key terms**
+- **Utility types:** built-in generic types that transform other types: `Partial<T>` (all optional), `Required<T>`, `Pick<T, K>` (keep only keys K), `Omit<T, K>` (remove keys K), `Readonly<T>`, `Record<K, V>`.
+
+**Answer:** `Partial<User>` makes **every** field optional, including `id` and `role`. Pick the editable fields first: `Partial<Pick<User, 'name' | 'avatar'>>`.
 
 > [!remember] Handing a customer the **whole admin form** with everything optional vs handing them **just the two boxes** they're allowed to fill.
 
@@ -206,7 +227,9 @@ User has id, name, avatar, role. Type the update for name and avatar.
 > [!check] `Partial<Pick<User, 'name' | 'avatar'>>`, plus a server-side allowlist.
 
 ### What are mapped types? {senior, id=1cpgzx}
-**Short answer:** They **transform each key** of a type: `{ [K in keyof T]?: string }`. Errors stay in sync with the form fields automatically.
+**Definition:** A **mapped type** creates a new type by **looping over the keys** of an existing type: `{ [K in keyof T]: ... }`. Built-ins like `Partial<T>`, `Readonly<T>` and `Record<K, V>` are mapped types.
+
+**Answer:** `type Errors<T> = { [K in keyof T]?: string }` keeps the error keys in sync with the form fields automatically.
 
 > [!remember] A **photocopier with a filter**: same layout as the original, but every box becomes "optional error message".
 
@@ -230,7 +253,10 @@ Add `postalCode`, remove `nickname`. What do the errors allow?
 > [!check] `postalCode` is allowed and `nickname` is an error. Everything stays optional.
 
 ### What are `keyof` and indexed access types (`T[K]`)? {mid, id=x8wgu9}
-**Short answer:** `keyof T` = the union of T's keys. `T[K]` = the type of that property. Together: `get<K extends keyof T>(row: T, k: K): T[K]` returns the **exact column type**.
+**Definitions**
+- **`keyof T`:** a union of the property names of `T`. For `{ sku: string; stock: number }` it is `'sku' | 'stock'`.
+- **Indexed access type `T[K]`:** the type of property `K` in `T`. `Row['stock']` is `number`.
+- **Together:** `function get<T, K extends keyof T>(row: T, key: K): T[K]` returns the exact type of the column you asked for.
 
 > [!remember] A **spreadsheet**: pick a column header (`K`) and you know whether the cells are numbers or text (`T[K]`).
 
@@ -252,7 +278,9 @@ Row `{ sku: string, stock: number }`. Types for 'sku', 'stock', 'x'?
 > [!check] `string`, `number`, and a compile error.
 
 ### What does `satisfies` do? {senior, id=z7882p}
-**Short answer:** It **checks** a value against a type **without widening it**. You get validation (no missing or misspelled keys) *and* keep the exact inferred literal types.
+**Definition:** The **`satisfies` operator** (TS 4.9+) checks that an expression matches a type **without changing the expression's inferred type**.
+
+**Key difference from an annotation** (`const x: Type = ...`): an annotation *replaces* the inferred type with the wider declared type. `satisfies` validates but keeps the precise literal types.
 
 > [!remember] A **spell-checker** that underlines mistakes but **doesn't rewrite your sentence**. A type annotation rewrites it into the generic form.
 
@@ -275,7 +303,11 @@ Misspell `cart` as `carts`. What happens?
 ## In Practice
 
 ### How do you make React props mutually exclusive (href OR onClick)? {mid, hot, id=14guss}
-**Short answer:** A **union of prop shapes**, each forbidding the other's fields with `?: never`.
+**Key terms**
+- **Union type (`A | B`):** a value that is one of several types.
+- **`?: never`:** an optional property that can never actually be set, used to forbid a property in one branch of a union.
+
+**Answer:** A **union of prop shapes**, each forbidding the other's fields with `?: never`.
 
 > [!remember] A **fork in the road**: you take the link path **or** the button path. You can't walk both.
 
@@ -297,7 +329,12 @@ Which fails: link-only, button-only, or both together?
 > [!check] Both together.
 
 ### How do you keep frontend types in sync with the backend? {senior, id=1egzr8}
-**Short answer:** **Generate** types from one schema (OpenAPI → `openapi-typescript`, GraphQL codegen, tRPC, or shared Zod). Add **contract tests**, because the server can drift from its own schema.
+**Key terms**
+- **API schema (OpenAPI, GraphQL SDL):** a machine-readable description of endpoints and their request and response shapes.
+- **Code generation:** producing TypeScript types or clients automatically from that schema.
+- **Contract testing:** verifying that the real server's responses match the agreed schema (e.g. Pact).
+
+**Answer:** **Generate** types from one schema (OpenAPI → `openapi-typescript`, GraphQL codegen, tRPC, or shared Zod). Add **contract tests**, because the server can drift from its own schema.
 
 > [!remember] Both teams build from **one blueprint**. Then an **inspector** (contract test) checks the building actually matches it.
 
@@ -316,7 +353,9 @@ Rename `totalCents` → `amountCents`. What catches old client code, and what ca
 > [!check] `tsc` after regeneration catches the client. A response contract test catches the schema.
 
 ### What does `noUncheckedIndexedAccess` do? {mid, id=1f5d78}
-**Short answer:** It makes `obj[key]` return `T | undefined` for index signatures and arrays, forcing you to handle "**not found**".
+**Definition:** **`noUncheckedIndexedAccess`** is a compiler option that adds `| undefined` to the result of indexing into an **index signature or array** (`obj[key]`, `arr[i]`), because the key might not exist.
+
+**Answer:** With it on, `byId[id].total` won't compile until you handle the missing case (`byId[id]?.total`).
 
 > [!remember] A **phone book lookup**: the name might not be there. This flag makes TS remind you every time.
 
@@ -339,7 +378,9 @@ An empty dictionary lookup vs a required property. Which needs a missing-value p
 > [!check] The dictionary lookup.
 
 ### What does a `.d.ts` file guarantee? {mid, id=b15yqp}
-**Short answer:** **Nothing at runtime.** It's a description the compiler *trusts*. If it's wrong, TS confidently lies to you. Keep it small and test the real behaviour.
+**Definition:** A **declaration file (`.d.ts`)** contains **only type information**, no runtime code. It describes the API of JavaScript code (usually a library) so TypeScript can type-check calls to it. `@types/*` packages are declaration files.
+
+**Answer:** It guarantees nothing at runtime. The compiler trusts it, so if it's wrong, your types are wrong.
 
 > [!remember] A **map drawn by someone else**. Useful, but if they drew a bridge that isn't there, you still fall in the river.
 
@@ -358,7 +399,11 @@ The declaration says `Date`, but you get a string. Which test catches it?
 > [!check] An integration test calling the real library and checking the value.
 
 ### A partner sends a new status you don't know. How should typed code handle it? {mid, id=1exx5o}
-**Short answer:** Don't assume a union covers everything from the network. Parse into `known | { kind: 'unknown'; raw: string }` and take a **safe default** path.
+**Key terms**
+- **Tolerant reader:** a client designed to accept unknown fields and values without breaking.
+- **Exhaustive union:** a union type listing every allowed value. It only covers values known when the client was built.
+
+**Answer:** Don't assume a union covers everything from the network. Parse into `known | { kind: 'unknown'; raw: string }` and take a **safe default** path.
 
 > [!remember] A vending machine gets a **foreign coin**. It shouldn't jam or dispense. It should **return the coin and log it**.
 

@@ -17,7 +17,12 @@ blurb: Incidents, migrations, scaling and team situations — step-by-step answe
 ## Production Incidents
 
 ### p99 latency jumped from 300 ms to 4 s, but the median is flat. What do you do? {senior, hot, id=19az3h}
-**Short answer:** A flat median + bad p99 = **a subset of requests** is hurting. **Slice** by route, region, customer, shard and version → compare slow traces with fast ones from the same minute → **mitigate** first, then root-cause.
+**Key terms**
+- **Percentile (p50, p99):** the value below which that percentage of measurements fall. p99 = the slowest 1% start here.
+- **Tail latency:** the slow end of the latency distribution (p95, p99).
+- **Mitigation vs root cause:** stopping the user impact now vs finding and fixing why it happened.
+
+**Answer:** A flat median + bad p99 = **a subset of requests** is hurting. **Slice** by route, region, customer, shard and version → compare slow traces with fast ones from the same minute → **mitigate** first, then root-cause.
 
 > [!remember] The **average** temperature of a hospital is fine, but **one patient has a fever**. Find the patient, don't read the average.
 
@@ -38,7 +43,12 @@ Slow traces all wait on shard B connections. Give one confirming metric and one 
 > [!check] Pool wait and active sessions on shard B. Pause the competing batch job and watch p99.
 
 ### A container OOMs every afternoon. Leak or spike? {senior, hot, id=msz854}
-**Short answer:** Plot memory against **traffic and job timings**. If memory **drops back** after the job, it's a **peak** (fix with streaming or less concurrency). If the **baseline keeps climbing** after the same work, it's a **leak** (heap snapshots).
+**Key terms**
+- **OOMKilled:** the container exceeded its memory limit and the kernel killed it.
+- **Working set / peak usage:** memory needed at the busiest moment of a workload, which is freed afterwards.
+- **Memory leak:** memory that keeps growing across equal workloads because it's never freed.
+
+**Answer:** Plot memory against **traffic and job timings**. If memory **drops back** after the job, it's a **peak** (fix with streaming or less concurrency). If the **baseline keeps climbing** after the same work, it's a **leak** (heap snapshots).
 
 > [!remember] A **bathtub**: does the water drain after each bath (spike), or is the water line **higher every day** (leak)?
 
@@ -58,7 +68,13 @@ Exports peak at 900 MB and settle at 250 MB each time. Where do you start?
 > [!check] Peak allocation (streaming, concurrency), not leak hunting.
 
 ### A release with a schema change breaks writes. Can you just roll back? {mid, hot, id=11ocod}
-**Short answer:** Only if **old code can handle the data the new code already wrote**. Stop the rollout → check compatibility → roll back code if safe. Otherwise **disable via feature flag** or **roll forward** with a fix.
+**Key terms**
+- **Rollback:** deploying the previous version of the code.
+- **Roll forward:** fixing the problem with a new release instead.
+- **Backward-compatible migration:** a schema change the previous code version can still work with.
+- **Feature flag:** a runtime switch that turns code paths on or off without a deploy.
+
+**Answer:** Only if **old code can handle the data the new code already wrote**. Stop the rollout → check compatibility → roll back code if safe. Otherwise **disable via feature flag** or **roll forward** with a fix.
 
 > [!remember] You can reverse a car only if **the road behind you is still there**. If new code paved over it (new data formats), go forward.
 
@@ -78,7 +94,11 @@ The new version wrote a status the old code rejects. What must you check before 
 > [!check] Whether such rows exist and will be read. Restore compatibility first.
 
 ### Users get logged out when they hit a different replica. How do you debug? {mid, id=1mfw28}
-**Short answer:** Log the replica ID + a safe session reference per request. If failures **alternate by replica**, compare configs: **session store**, **APP_KEY / signing secret**, cookie domain, clock.
+**Key terms**
+- **Session cookie signing/encryption:** the server signs or encrypts the cookie with a secret key (`APP_KEY`, `SECRET_KEY_BASE`). Another server with a different key rejects it.
+- **Configuration drift:** servers that should be identical end up with different settings.
+
+**Answer:** Log the replica ID + a safe session reference per request. If failures **alternate by replica**, compare configs: **session store**, **APP_KEY / signing secret**, cookie domain, clock.
 
 > [!remember] Two security guards with **different stamp patterns**: your pass works with one, gets rejected by the other.
 
@@ -100,7 +120,12 @@ A accepts the cookie and B rejects its signature. Same store. Next?
 ## Data & Concurrency
 
 ### Two shoppers see "1 left". How do you guarantee one reservation? {senior, hot, id=128wa3}
-**Short answer:** Let the **database decide atomically**: `UPDATE stock SET qty = qty - 1 WHERE id = ? AND qty > 0` → check **affected rows** → insert the reservation in the **same transaction**. Add an idempotency key for retries.
+**Key terms**
+- **Oversell:** selling more units than exist, caused by concurrent purchases.
+- **Conditional (atomic) update:** `UPDATE ... SET qty = qty - 1 WHERE qty > 0`, where the check and the change happen in one statement.
+- **Affected rows:** how many rows an `UPDATE` changed (1 = success, 0 = sold out).
+
+**Answer:** Let the **database decide atomically**: `UPDATE stock SET qty = qty - 1 WHERE id = ? AND qty > 0` → check **affected rows** → insert the reservation in the **same transaction**. Add an idempotency key for retries.
 
 > [!remember] **Musical chairs**: two people can run for the last chair, but **only one can sit**. The chair (DB row) decides, not the runners.
 
@@ -119,7 +144,12 @@ Two attempts, qty 1. Affected rows, final qty, reservations?
 > [!check] 1 and 0. Qty 0. One reservation.
 
 ### A cron lock was used, but reminders still went out twice. Why? {mid, hot, id=6eleaf}
-**Short answer:** A lock stops **two runs at the same time**. It doesn't stop a **retry after a crash** from resending. Store **one delivery record per (user, reminder, period)** and use the provider's idempotency.
+**Key terms**
+- **Distributed lock:** a lock shared across servers (Redis, DB) so only one process runs a task at a time.
+- **Idempotency:** performing an operation more than once has the same effect as once.
+- **Exactly-once vs at-least-once:** exactly-once delivery is not achievable over a network. At-least-once delivery plus idempotent handling is the practical equivalent.
+
+**Answer:** A lock stops **two runs at the same time**. It doesn't stop a **retry after a crash** from resending. Store **one delivery record per (user, reminder, period)** and use the provider's idempotency.
 
 > [!remember] A lock is "**only one cook in the kitchen**". It doesn't stop the next cook from **cooking the same dish again** if nobody wrote "done".
 
@@ -138,7 +168,12 @@ The provider accepted, then the worker crashed before marking sent. What prevent
 > [!check] A provider idempotency key or a lookup of the provider's outcome.
 
 ### Add a required column to a 50M-row table with live writes. {senior, id=1k982b}
-**Short answer:** **Expand → backfill → contract.** Add nullable → deploy writers → backfill in **small, resumable batches** (watch locks and replica lag) → verify no nulls → add NOT NULL.
+**Key terms**
+- **Online schema change:** altering a table without blocking reads and writes (Postgres `NOT VALID` constraints, MySQL `ALGORITHM=INPLACE`, gh-ost).
+- **Backfill:** filling the new column for existing rows in batches.
+- **Replica lag:** how far a read replica is behind the primary.
+
+**Answer:** **Expand → backfill → contract.** Add nullable → deploy writers → backfill in **small, resumable batches** (watch locks and replica lag) → verify no nulls → add NOT NULL.
 
 > [!remember] **Repainting a motorway lane by lane** while traffic keeps moving. Never close the whole road.
 
@@ -158,7 +193,12 @@ Checkpoint at 20,000 and a crash mid-batch. Resume where?
 > [!check] After 20,000. The `IS NULL` filter makes the replay safe.
 
 ### Migrate orders to a new database while customers keep editing. {senior, id=1vzi13}
-**Short answer:** **Snapshot + change data capture (CDC).** Take a consistent snapshot with its log position → copy → **replay changes from that position** (Debezium, DMS) → verify → cut over (dual-read or brief write freeze).
+**Key terms**
+- **Snapshot:** a consistent copy of the data as of one point in time.
+- **CDC (Change Data Capture):** reading the database's change log (MySQL binlog, Postgres WAL) to stream every insert, update and delete (Debezium, AWS DMS).
+- **Cutover:** the moment traffic switches from the old database to the new one.
+
+**Answer:** **Snapshot + change data capture (CDC).** Take a consistent snapshot with its log position → copy → **replay changes from that position** (Debezium, DMS) → verify → cut over (dual-read or brief write freeze).
 
 > [!remember] **Moving house while still living there**: move the furniture (snapshot), then **forward your mail** (CDC) until the day you switch addresses.
 
@@ -180,7 +220,12 @@ Order 42 is edited after its snapshot row was copied. What updates the destinati
 ## Scaling & Design
 
 ### Traffic will be 10× on Friday's sale. How do you prepare? {senior, hot, id=1wdmxq}
-**Short answer:** Turn traffic into **numbers for the critical path** (checkouts/s, stock writes/s, payment calls/s) → **load test with realistic hot items** → find the first bottleneck → add **limits, queues and feature shedding**.
+**Key terms**
+- **Capacity planning:** estimating the load each component must handle and confirming it can.
+- **Load test:** generating synthetic traffic to find limits before real users do.
+- **Load shedding:** deliberately rejecting or disabling low-priority work to protect critical paths.
+
+**Answer:** Turn traffic into **numbers for the critical path** (checkouts/s, stock writes/s, payment calls/s) → **load test with realistic hot items** → find the first bottleneck → add **limits, queues and feature shedding**.
 
 > [!remember] Planning a **wedding**: don't count guests, count **plates the kitchen can serve per minute**, then plan the queue.
 
@@ -201,7 +246,12 @@ Order 42 is edited after its snapshot row was copied. What updates the destinati
 > [!check] 2,000 × 0.05 × 3 = 300 writes/s, before retries.
 
 ### A 1M-row CSV export times out. Design it. {mid, hot, id=10gj8a}
-**Short answer:** **Async job**: `POST /exports` → 202 + job ID → worker **streams** rows from a **consistent snapshot** to S3 → status `ready` → **signed download URL**.
+**Key terms**
+- **Asynchronous job:** work done by a background worker while the client checks status later.
+- **Consistent snapshot:** reading all rows as they were at one moment (a `REPEATABLE READ` transaction), even while others update them.
+- **Signed URL:** a time-limited download link.
+
+**Answer:** **Async job**: `POST /exports` → 202 + job ID → worker **streams** rows from a **consistent snapshot** to S3 → status `ready` → **signed download URL**.
 
 > [!remember] Ordering a **custom cake**: you get a receipt, they bake it in the back, and **call you when it's ready**.
 
@@ -221,7 +271,12 @@ A row is updated at 9:05 before the exporter reaches it. Which value?
 > [!check] The 9:00 version, from the snapshot.
 
 ### How does a notification feed catch up after reconnecting? {mid, id=39jm6c}
-**Short answer:** Store notifications with an **ordered ID per user**. On reconnect the client sends its **last seen cursor** → fetch everything after it → **dedupe** against live pushes.
+**Key terms**
+- **Cursor:** a position marker ("after ID 10") used to fetch what comes next.
+- **WebSocket / SSE:** persistent connections for server push. SSE (Server-Sent Events) is one-way and has built-in `Last-Event-ID` resume.
+- **Deduplication:** discarding copies of an item already received.
+
+**Answer:** Store notifications with an **ordered ID per user**. On reconnect the client sends its **last seen cursor** → fetch everything after it → **dedupe** against live pushes.
 
 > [!remember] **Missed episodes**: tell the app "I last watched episode 10" and it plays 11–15. It doesn't skip to the live show.
 
@@ -240,7 +295,13 @@ Last seen 10, fetch 11–15, then 15 arrives live. What shows?
 > [!check] 11–15, each once.
 
 ### A dependency takes 10 s but checkout has a 2 s budget. What do you do? {senior, hot, id=1fbvx8}
-**Short answer:** **Timeouts within the remaining budget**, a **fallback** (cached quote, flat rate, "shipping confirmed later"), a **circuit breaker**, and retry only if time remains.
+**Key terms**
+- **Timeout:** the maximum time to wait for a dependency.
+- **Deadline propagation:** passing "time remaining" down to each call instead of giving every call a fixed timeout.
+- **Circuit breaker:** after repeated failures, stop calling a dependency for a while and fail fast.
+- **Fallback:** a predefined alternative response when a dependency is unavailable.
+
+**Answer:** **Timeouts within the remaining budget**, a **fallback** (cached quote, flat rate, "shipping confirmed later"), a **circuit breaker**, and retry only if time remains.
 
 > [!remember] Waiting for a slow friend before ordering dinner: **after 2 minutes, order anyway** and they join later.
 
@@ -262,7 +323,12 @@ Last seen 10, fetch 11–15, then 15 arrives live. What shows?
 ## Security Scenarios
 
 ### An API key was pushed to a public GitHub repo. First move? {mid, hot, id=jcpbq4}
-**Short answer:** **Revoke/rotate it immediately**. Assume it's compromised (bots scan GitHub within minutes). Then deploy the new key, check audit logs for misuse, and clean the history.
+**Key terms**
+- **Credential leak:** a secret (API key, password) exposed somewhere untrusted.
+- **Revoke vs rotate:** disable the old credential vs replace it with a new one (rotation includes revoking the old).
+- **Secret scanning:** tools that detect secrets in commits (GitHub push protection, gitleaks).
+
+**Answer:** **Revoke/rotate it immediately**. Assume it's compromised (bots scan GitHub within minutes). Then deploy the new key, check audit logs for misuse, and clean the history.
 
 > [!remember] You lost your house key. **Change the lock first.** Searching for the old key comes second.
 
@@ -283,7 +349,12 @@ The new key is deployed, but the old key still works. What's left?
 > [!check] Revoke the old key, confirm traffic on the new one, keep the evidence.
 
 ### Login failures spike from many IPs (credential stuffing). Respond? {mid, id=ox1qst}
-**Short answer:** **Layered defence**: rate limit per account **and** per IP, adaptive challenges (CAPTCHA), MFA, breached-password checks, bot detection. Avoid hard lockouts, because attackers can lock real users out.
+**Key terms**
+- **Credential stuffing:** attackers trying username/password pairs leaked from **other** sites, hoping users reused them.
+- **Brute force:** guessing many passwords for one account.
+- **MFA (Multi-Factor Authentication):** requiring a second proof (OTP, app, security key) beyond the password.
+
+**Answer:** **Layered defence**: rate limit per account **and** per IP, adaptive challenges (CAPTCHA), MFA, breached-password checks, bot detection. Avoid hard lockouts, because attackers can lock real users out.
 
 > [!remember] A **nightclub**: slow down people trying many names (per account), people trying many doors (per IP), and ask suspicious ones for **extra ID** (MFA/CAPTCHA).
 
@@ -305,7 +376,11 @@ One account attacked from many IPs vs many employees on one office IP. What dist
 ## Team & Behavioural
 
 ### Tell me about a time your first diagnosis was wrong. {mid, hot, id=xc4nav}
-**Short answer:** Use **STAR**, focused on **evidence**: the symptom → your hypothesis → **the observation that proved it wrong** → the real cause → the fix you verified → what you changed afterwards.
+**Key terms**
+- **STAR method:** structure behavioural answers as **S**ituation, **T**ask, **A**ction, **R**esult.
+- **Root-cause analysis:** finding the underlying reason for a failure, not just the first visible symptom.
+
+**Answer:** Use **STAR**, focused on **evidence**: the symptom → your hypothesis → **the observation that proved it wrong** → the real cause → the fix you verified → what you changed afterwards.
 
 > [!remember] A **detective story**: the interviewer wants the **clue that changed your mind**, not just the ending.
 
@@ -325,7 +400,11 @@ Rehearse a one-minute answer. A friend interrupts: "What ruled that out?"
 > [!check] You can name the concrete trace, log or experiment.
 
 ### Two engineers disagree on a technical approach. How do you resolve it? {basic, id=zevcl9}
-**Short answer:** Agree on the **requirements first** (freshness, latency, cost) → run a **small experiment** → decide with data → **write it down** (an ADR) with the condition that would make you revisit it.
+**Key terms**
+- **ADR (Architecture Decision Record):** a short document recording a decision: context, options considered, the decision and its consequences.
+- **Disagree and commit:** voicing disagreement, then fully supporting the final decision.
+
+**Answer:** Agree on the **requirements first** (freshness, latency, cost) → run a **small experiment** → decide with data → **write it down** (an ADR) with the condition that would make you revisit it.
 
 > [!remember] Two cooks argue about salt. **Agree what the dish should taste like**, then **taste both versions**.
 
@@ -345,7 +424,12 @@ A prototype saves 60 ms but sometimes charges an old price. Exact price is requi
 > [!check] No cache on the charge path. Estimates can be cached if the final amount is confirmed.
 
 ### Deadline pressure: polish vs correctness. How do you negotiate scope? {basic, id=1iij91}
-**Short answer:** **Protect the must-not-break thing** (no double charges), **cut the nice-to-have** (pretty receipt), explain the customer impact of each, and agree on a date for the deferred work.
+**Definitions**
+- **Scope:** the set of features committed for a release.
+- **Scope negotiation:** agreeing what to cut or defer to meet a deadline, based on customer impact and risk rather than effort alone.
+- **Must-have invariant:** a behaviour that must never break, such as charging a customer once.
+
+**Answer:** Keep correctness (duplicate-charge protection) and defer polish (a styled receipt). Explain the impact of each option, and give the deferred work an owner and a date.
 
 > [!remember] Moving house in a hurry: **the fridge must work**. The curtains can come next week.
 

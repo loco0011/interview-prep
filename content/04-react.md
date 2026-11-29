@@ -17,7 +17,11 @@ blurb: Keys, state, hooks, memoization, rendering strategies and race conditions
 ## Fundamentals
 
 ### How do you reset a component's state when a prop changes? {basic, hot, id=cexogu}
-**Short answer:** Give it a **`key`** tied to that prop: `<Composer key={recipientId} />`. A new key makes React unmount the old instance and mount a fresh one. [React docs](https://react.dev/learn/preserving-and-resetting-state)
+**Key terms**
+- **Component state:** data owned by a component instance (`useState`), preserved between renders.
+- **`key` prop:** an identity React uses to match elements between renders. A different key makes React create a new instance with fresh state.
+
+**Answer:** Give it a **`key`** tied to that prop: `<Composer key={recipientId} />`. A new key makes React unmount the old instance and mount a fresh one. [React docs](https://react.dev/learn/preserving-and-resetting-state)
 
 > [!remember] A key is a **name tag**. Change the name tag and React treats them as a **new person** with an empty notebook.
 
@@ -37,7 +41,11 @@ Type to Ana, switch to Bo, go back to Ana. What happens with a key vs a draft st
 > [!check] Key: Ana's draft is gone. Store keyed by recipient: Ana's draft comes back.
 
 ### Why shouldn't you use array index as a key? {basic, hot, id=1dv91g}
-**Short answer:** When items are **inserted, removed or sorted**, indexes shift, so state and inputs **stick to the wrong item**. Use a stable unique ID.
+**Key terms**
+- **Reconciliation:** React's process of comparing the new element tree with the previous one to decide what to update.
+- **`key`:** a stable identifier for list items that tells React which item is which across renders.
+
+**Answer:** When items are **inserted, removed or sorted**, indexes shift, so state and inputs **stick to the wrong item**. Use a stable unique ID.
 
 > [!remember] Index keys are **seat numbers**. If people swap seats, the coat on seat 2 now "belongs" to someone else. ID keys are **name tags** that move with the person.
 
@@ -56,7 +64,10 @@ Edit line B in `[A, B]`, then insert C at the start. With index keys, which item
 > [!check] A (now at index 1). With ID keys, B keeps it.
 
 ### What's the difference between render and commit? Why re-render with no DOM change? {mid, hot, id=sp3hoo}
-**Short answer:** **Render** = React calls your components to compute the new UI (pure JS). **Commit** = applying the differences to the DOM. A parent re-render re-runs its children even if the output is identical. That costs CPU, not DOM work.
+**Definitions**
+- **Render phase:** React calls your components to compute what the UI *should* look like (a new virtual tree) and compares it with the previous one (reconciliation). Pure computation, no DOM changes.
+- **Commit phase:** React applies only the **differences** to the real DOM and runs effects.
+- **Key difference:** a component can render without causing any commit. Re-rendering costs CPU even when the DOM ends up identical.
 
 > [!remember] Render is an **architect redrawing plans**. Commit is **builders changing the house**. Redrawing identical plans still takes the architect's time.
 
@@ -76,7 +87,10 @@ What measurement shows wasted work with few DOM changes?
 > [!check] A Profiler recording showing repeated expensive renders during unrelated input.
 
 ### Controlled vs uncontrolled inputs? {basic, id=sqrxyb}
-**Short answer:** **Controlled**: React state owns the value (`value` + `onChange`), good when the UI reacts as you type. **Uncontrolled**: the DOM owns it, and you read it on submit (`FormData`, ref). Simpler and fewer renders.
+**Definitions**
+- **Controlled input:** its value is stored in **React state** and set with `value` + `onChange`. React is the single source of truth.
+- **Uncontrolled input:** the **DOM** keeps the value. You read it when needed with a ref or `FormData`, and set the initial value with `defaultValue`.
+- **Key difference:** controlled gives you the value on every keystroke (live validation, formatting). Uncontrolled is simpler and causes fewer re-renders.
 
 > [!remember] Controlled is a **teacher watching every keystroke**. Uncontrolled is **marking the paper at the end**.
 
@@ -96,7 +110,11 @@ Paste a valid email, then clear it. Field and button states?
 > [!check] The field matches state. The button enables, then disables.
 
 ### Why should you derive values instead of storing them? {basic, id=wqlxc4}
-**Short answer:** Storing the same fact twice means they **drift apart**. Keep one source of truth (the cart items) and **calculate** the badge count during render.
+**Key terms**
+- **Single source of truth:** each piece of data is stored in one place only.
+- **Derived state:** a value calculated from existing state or props during render (e.g. a count from an array) instead of being stored separately.
+
+**Answer:** Storing the same fact twice means they **drift apart**. Keep one source of truth (the cart items) and **calculate** the badge count during render.
 
 > [!remember] Two clocks in a house **never agree**. Have one clock and look at it from every room.
 
@@ -120,7 +138,9 @@ const count = items.reduce((n, i) => n + i.qty, 0); // no useState, no useEffect
 ## Hooks
 
 ### What does the `useEffect` cleanup do? Give a real bug it prevents. {mid, hot, id=1ijgvs}
-**Short answer:** Cleanup runs **before the effect runs again** and **on unmount**. It undoes the setup: unsubscribe, clear timers, abort fetches. Without it, old subscriptions keep pushing data.
+**Definition:** The **cleanup function** is the function you return from `useEffect`. React runs it **before the effect runs again** (when dependencies change) and **when the component unmounts**. Its job is to undo the effect: unsubscribe, clear timers, abort requests.
+
+**Answer:** Without cleanup, switching chat rooms leaves the old room's subscription active, so its messages keep arriving.
 
 > [!remember] Leaving a hotel room: **check out** (cleanup) before checking into the next one, or you get charged for both.
 
@@ -144,7 +164,12 @@ Trace setup and cleanup for room A → room B → unmount.
 > [!check] Subscribe A → unsubscribe A → subscribe B → unsubscribe B.
 
 ### Why does `React.memo` still re-render? {mid, hot, id=axo2nr}
-**Short answer:** `memo` compares props **by reference**. A new object, array or function created on each parent render (`options={{...}}`, `onClick={() => ...}`) is "different" every time.
+**Key terms**
+- **`React.memo`:** wraps a component so it skips re-rendering when its props are **shallowly equal** to the previous props.
+- **Referential equality:** two objects or functions are equal only if they are the **same instance** (`{}` !== `{}`).
+- **`useMemo` / `useCallback`:** keep the same object or function instance between renders until their dependencies change.
+
+**Answer:** `memo` compares props **by reference**. A new object, array or function created on each parent render (`options={{...}}`, `onClick={() => ...}`) is "different" every time.
 
 > [!remember] Handing over a **photocopy** of the same letter. It *looks* identical, but it's not the *same piece of paper*, so memo says "changed".
 
@@ -163,7 +188,10 @@ Trace setup and cleanup for room A → room B → unmount.
 > [!check] `options` changed, so it re-renders every time.
 
 ### `useRef` vs `useState`? {basic, id=1juqdb}
-**Short answer:** `useState` → a change **re-renders**. `useRef` → a mutable box that **survives renders without causing them**. Use refs for timer IDs, DOM nodes and previous values.
+**Definitions**
+- **`useState`:** stores a value across renders. **Updating it schedules a re-render.**
+- **`useRef`:** returns a mutable object `{ current }` that persists across renders. **Changing `.current` does not re-render.**
+- **Key difference:** use state for values shown on screen, and refs for values the UI doesn't display (timer IDs, DOM nodes, previous values).
 
 > [!remember] State is the **scoreboard**: change it and everyone sees it. A ref is **your pocket**: you can keep things there, nobody gets notified.
 
@@ -186,7 +214,12 @@ Start, stop, restart. What does the ref hold?
 > [!check] Handle 1 → null → handle 2.
 
 ### When do you use `useReducer` instead of `useState`? {mid, id=qkjeer}
-**Short answer:** When state has **several related fields with rules about transitions**. Instead of separate `isSubmitting` and `isError` booleans that can both be true, use **one status** + a reducer.
+**Definitions**
+- **`useState`:** holds one independent piece of state with a setter.
+- **`useReducer`:** holds state that is updated by **dispatching actions** to a pure `reducer(state, action) → newState` function.
+- **Key difference:** a reducer puts all transition rules in one place. Use it when several values change together or only certain transitions are allowed.
+
+**Answer:** "Submitting" and "failed" shown at once means two booleans. Replace them with one `status` field managed by a reducer.
 
 > [!remember] Booleans are **separate light switches**: you can turn on "submitting" and "failed" together. A reducer is a **traffic light**: only one colour at a time.
 
@@ -213,7 +246,11 @@ idle → submitting → failed → retry. What's the status after retry, and whi
 > [!check] Submitting again (attempt 2). Only attempt 2's response decides.
 
 ### How do you write a reusable custom hook (e.g. `useWindowWidth`)? {mid, hot, id=z089yi}
-**Short answer:** A function starting with `use` that calls other hooks. It shares **logic**, not state. Each component using it gets its **own** state. Always remove listeners in cleanup.
+**Key terms**
+- **Custom hook:** a function whose name starts with `use` and that calls other hooks, used to reuse stateful logic.
+- **`useSyncExternalStore`:** the React hook for subscribing to an external data source (browser APIs, stores) safely.
+
+**Answer:** A function starting with `use` that calls other hooks. It shares **logic**, not state. Each component using it gets its **own** state. Always remove listeners in cleanup.
 
 > [!remember] A custom hook is a **recipe**, not a **shared dish**. Everyone cooking it gets their own plate.
 
@@ -242,7 +279,9 @@ Two components use it and one unmounts. How many listeners?
 > [!check] 1. After both unmount: 0.
 
 ### What are the Rules of Hooks, and why do they exist? {basic, id=1gf5ni}
-**Short answer:** Call hooks **at the top level**, in the **same order every render**. No hooks inside `if`, loops or after an early `return`. React tracks hooks **by call order**, not by name.
+**Definition:** The **Rules of Hooks** are: (1) call hooks only at the **top level** of a component or custom hook, never inside conditions, loops or after an early `return`; (2) call them only from React function components or custom hooks. They exist because React identifies each hook **by its call order** on every render.
+
+**Answer:** A "hooks order" error after login means a hook is skipped on one render, usually because of an early `return` placed above it.
 
 > [!remember] React is a **coat-check counting tickets in order**: 1st, 2nd, 3rd. Skip one and everyone gets the wrong coat.
 
@@ -262,7 +301,9 @@ Show a loading screen, then subscribe to messages, without breaking hook order.
 > [!check] Render a `<Messages/>` child once the account loads. The child owns the subscription hook.
 
 ### What is a stale closure? Why does my interval always show 1? {senior, id=19vpzf}
-**Short answer:** The interval callback **captured `count` from the first render (0)** and keeps using it. Use the **functional update** `setCount(c => c + 1)`, which always receives the latest value.
+**Definition:** A **stale closure** is a function that captured a variable's value from an **earlier render** and keeps using that old value after the state has changed.
+
+**Answer:** The interval callback captured `count = 0` from the first render, so `setCount(count + 1)` always sets 1. Use the functional form `setCount(c => c + 1)`, which always receives the latest value.
 
 > [!remember] A **photo** of the scoreboard at kick-off. Looking at the photo always shows 0–0. Ask for the **live score** instead (functional update).
 
@@ -288,7 +329,12 @@ Starting at 0, compare 3 calls of `setCount(count + 1)` vs 3 functional updates.
 ## State Management
 
 ### How do you handle optimistic updates without overwriting someone else's changes? {senior, id=4myrjg}
-**Short answer:** Send the **version you loaded** with the save. The server updates only `WHERE version = 7`. If 0 rows change, there's a **conflict**: keep the user's draft, show the latest data, let them merge.
+**Key terms**
+- **Optimistic update:** updating the UI immediately as if the server request will succeed, and rolling back if it fails.
+- **Optimistic concurrency control:** saving with the version you read (`WHERE version = 7`). If someone else saved first, the write affects 0 rows and you have a **conflict**.
+- **ETag / `If-Match`:** the HTTP mechanism for the same check. The server returns `412 Precondition Failed` on mismatch.
+
+**Answer:** Send the **version you loaded** with the save. The server updates only `WHERE version = 7`. If 0 rows change, there's a **conflict**: keep the user's draft, show the latest data, let them merge.
 
 > [!remember] Editing a shared Google Doc offline: when you reconnect, you don't **delete** your colleague's changes. You **compare and merge**.
 
@@ -308,10 +354,10 @@ Ana and Bo open v7. Ana saves (v8). Bo's UI already says "Saved". What happens?
 > [!check] Bo's update matches 0 rows. Keep v8, show Bo's draft next to the latest version, and let Bo save again.
 
 ### Server state vs client state — where should each live? {mid, hot, id=ngjfat}
-**Short answer:**
-- **Server data** (orders) → TanStack Query/SWR (caching, refetching).
-- **Global UI preferences** (theme) → context or a small store.
-- **Local drafts** → component state.
+**Definitions**
+- **Server state:** data that lives on the server and is fetched (orders, users). It can be stale, needs caching, refetching and invalidation.
+- **Client state:** data that exists only in the browser (theme, open modal, form draft).
+- **Key difference:** server state is a *cached copy* of someone else's data, while client state is *owned* by the UI. Use a data-fetching library (TanStack Query, SWR) for the first, and component state or context for the second.
 
 > [!remember] Server data is a **library book**: borrowed, can go stale, return and refresh it. Theme is **your house paint**. A draft is a **sticky note on your desk**.
 
@@ -330,7 +376,11 @@ Leave the page and come back, then change the theme. What refreshes, persists, r
 > [!check] Orders refetch if stale, the theme persists, the local draft resets (unless you chose to save it).
 
 ### Why can React Context cause performance problems? {senior, id=1eyad6}
-**Short answer:** **Every consumer re-renders when the provider's value changes.** Putting fast-changing data (search text) next to slow data (theme) in one context re-renders all theme users on every keystroke.
+**Key terms**
+- **React Context:** a way to pass a value deep through the component tree without props (`createContext`, `Provider`, `useContext`).
+- **Context consumer re-render:** every component that reads a context re-renders whenever the provider's `value` changes (compared by reference).
+
+**Answer:** **Every consumer re-renders when the provider's value changes.** Putting fast-changing data (search text) next to slow data (theme) in one context re-renders all theme users on every keystroke.
 
 > [!remember] A **group chat**: if you post every keystroke, everyone's phone buzzes. Make **separate groups** for separate topics.
 
@@ -352,7 +402,12 @@ After splitting the provider, which consumer stops re-rendering on keystrokes?
 ## Performance
 
 ### A 2,000-row list freezes while filtering. What do you do first? {senior, hot, id=6o7qqq}
-**Short answer:** **Profile first.** If **mounting rows** is slow → **virtualize** (render only visible rows). If **filtering** is slow → better algorithm, `useMemo`, or a Web Worker.
+**Key terms**
+- **Profiling:** measuring where time is actually spent (React DevTools Profiler, the browser Performance panel).
+- **Virtualization (windowing):** rendering only the rows visible in the viewport.
+- **Memoization:** caching a computed result so it isn't recalculated when inputs haven't changed.
+
+**Answer:** **Profile first.** If **mounting rows** is slow → **virtualize** (render only visible rows). If **filtering** is slow → better algorithm, `useMemo`, or a Web Worker.
 
 > [!remember] Don't buy a faster car if you're **stuck at a red light**. Find where the time goes.
 
@@ -371,7 +426,12 @@ After splitting the provider, which consumer stops re-rendering on keystrokes?
 > [!check] Virtualization (it targets the 180 ms).
 
 ### What do `useTransition` and `useDeferredValue` do? {senior, id=13vstg}
-**Short answer:** They mark updates as **non-urgent**. Typing stays instant while the expensive results render "in the background" and can be interrupted.
+**Key terms**
+- **Concurrent rendering:** React 18+ can prepare a render in the background and interrupt it for more urgent updates.
+- **`useTransition`:** marks a state update you trigger as **non-urgent** (a transition) and gives you an `isPending` flag.
+- **`useDeferredValue`:** gives you a version of a value that **lags behind** during urgent updates, so expensive children render later.
+
+**Answer:** They mark updates as **non-urgent**. Typing stays instant while the expensive results render "in the background" and can be interrupted.
 
 > [!remember] A **restaurant**: take the customer's order immediately (urgent). Cooking can take a moment. Don't make them wait at the door while you cook.
 
@@ -398,7 +458,9 @@ Type two letters fast. What must always be up to date?
 ## Patterns & Ecosystem
 
 ### What are error boundaries, and what don't they catch? {mid, id=19j6kh}
-**Short answer:** They catch errors **during rendering** in their subtree and show a fallback. They **don't** catch errors in event handlers, async code (fetch, setTimeout) or SSR.
+**Definition:** An **error boundary** is a React component that catches JavaScript errors **thrown while rendering** its child components and shows a fallback UI instead of crashing the whole tree. It's implemented with `getDerivedStateFromError` / `componentDidCatch`, or the `react-error-boundary` package.
+
+**It does not catch** errors in event handlers, asynchronous code (`fetch`, `setTimeout`), server-side rendering, or errors in the boundary itself.
 
 > [!remember] **Circuit breakers per room**: a fault in the kitchen shouldn't black out the whole house.
 
@@ -418,7 +480,11 @@ A chart throws during render vs its fetch returns 503. What handles each?
 > [!check] Render throw → error boundary. 503 → fetch layer error state with retry.
 
 ### Custom hooks vs HOCs vs render props? {mid, id=1vob7j}
-**Short answer:** **Custom hooks** are the default for sharing stateful logic. Render props or HOCs are mostly legacy now, still useful when a wrapper must control **where** things render.
+**Definitions**
+- **Custom hook:** a function starting with `use` that reuses **stateful logic** between components (`useConnection()`).
+- **HOC (Higher-Order Component):** a function that takes a component and **returns a new wrapped component** with extra props (`withAuth(Page)`).
+- **Render prop:** a component that receives a **function as a prop** and calls it to decide what to render (`<Mouse render={pos => ...} />`).
+- **Key difference:** all three share logic. Hooks do it without adding wrapper components and are the modern default.
 
 > [!remember] A hook gives you **the ingredients**. A render prop gives you **ingredients plus a plate** you must use.
 
@@ -437,7 +503,12 @@ What's the smallest return value a connection indicator needs?
 > [!check] Just the status (`'online' | 'offline' | 'reconnecting'`).
 
 ### CSR vs SSR vs SSG vs ISR — which for a product page? {mid, hot, id=1hl4ir}
-**Short answer:** **Mix them.** Pre-render the stable content (title, images, description) for SEO and speed (SSG/ISR). Fetch **stock and price** fresh. The **checkout** always re-checks inventory on the server.
+**Definitions**
+- **CSR (Client-Side Rendering):** the server sends an almost empty HTML page, and JavaScript fetches data and builds the UI in the browser.
+- **SSR (Server-Side Rendering):** the server builds full HTML **on every request**.
+- **SSG (Static Site Generation):** HTML is built **once at build time** and served from a CDN.
+- **ISR (Incremental Static Regeneration):** static pages that are **rebuilt in the background** after a set time or on demand.
+- **Key difference:** they trade freshness against speed and server cost. CSR is the worst for SEO and first paint, SSG/ISR the fastest, and SSR the freshest.
 
 > [!remember] A **printed menu** (static) plus a **"today's specials" chalkboard** (fresh). The **kitchen** still confirms they have it when you order.
 
@@ -458,7 +529,12 @@ The page was built at 12:00 and the last unit sold at 12:01. Who decides availab
 > [!check] The checkout's server-side inventory check.
 
 ### Is hiding the Admin tab enough security? {mid, hot, id=1r8mbq}
-**Short answer:** No. **The frontend is not a security boundary.** Anyone can call the API directly. The server must authorise every request. Route guards are just UX.
+**Key terms**
+- **Client-side route guard:** code in the SPA that hides or redirects routes based on the user's role. It only affects the UI.
+- **Server-side authorization:** the API checking permissions on every request. This is the actual security boundary.
+- **401 vs 403:** not authenticated (log in again) vs authenticated but not allowed.
+
+**Answer:** No. **The frontend is not a security boundary.** Anyone can call the API directly. The server must authorise every request. Route guards are just UX.
 
 > [!remember] Hiding the "Staff only" sign doesn't **lock the door**.
 
@@ -478,7 +554,12 @@ Switch from admin to a regular account in the same browser. Check the screen and
 > [!check] Cached payroll data is cleared and the API denies new requests.
 
 ### Build an autocomplete — how do you handle out-of-order responses? {mid, hot, id=45zc83}
-**Short answer:** **Debounce** input, **abort** the previous request, and **ignore responses that aren't for the latest query**. Otherwise "ca" results can overwrite "cat".
+**Key terms**
+- **Race condition (out-of-order responses):** responses arriving in a different order than the requests were sent.
+- **Debounce:** waiting until the user stops typing for N ms before sending a request.
+- **`AbortController`:** an API to cancel an in-flight `fetch`.
+
+**Answer:** **Debounce** input, **abort** the previous request, and **ignore responses that aren't for the latest query**. Otherwise "ca" results can overwrite "cat".
 
 > [!remember] Asking two questions; the **first answer arrives last**. Match each answer to its question before you listen.
 

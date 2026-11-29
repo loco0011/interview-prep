@@ -32,7 +32,11 @@ Open the topic file in `content/` and add a question under any `## Section`. Eve
 
 ```md
 ### Why can't my app reach the database at localhost in Docker Compose? {basic, hot}
-**Short answer:** Inside a container, localhost is that container. Use the service name (`db`) and the container port.
+**Key terms**
+- **Network namespace:** each container has its own network stack, so `localhost` means the container itself.
+- **Service discovery:** Compose resolves each service name to that container on a shared network.
+
+**Answer:** Inside a container, localhost is that container. Use the service name (`db`) and the container port.
 
 > [!remember] Each container is its own house. "localhost" means "my own house". To visit the neighbour, use their address.
 
@@ -58,7 +62,7 @@ Tags in `{ }` at the end of the question line:
 | `hot` | Shows the red "Asked often" chip |
 | `id=...` | Stable question ID suffix. Preserve it when editing a title so notes, progress and saved sheets stay attached. |
 
-Keep the short answer to something you could say aloud in one breath, and the analogy to one everyday picture. For optional code walkthroughs, use `> [!worked]` and prefix each following line with `>`, including blank lines and code fences.
+Start with standard definitions of every term the question depends on (use **Definitions** with a **Key difference** line for "X vs Y" questions, **Key terms** otherwise). Keep the answer to something you could say aloud in one breath, and the analogy to one everyday picture. For optional code walkthroughs, use `> [!worked]` and prefix each following line with `>`, including blank lines and code fences.
 
 Callout boxes (start lines with `>`):
 

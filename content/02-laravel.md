@@ -17,7 +17,9 @@ blurb: Request lifecycle, Eloquent, queues, auth and caching — each with a pic
 ## Architecture
 
 ### Explain the Laravel request lifecycle. Where can a 403 happen before your controller runs? {mid, hot, id=huaog5}
-**Short answer:** `public/index.php` → HTTP Kernel → global middleware → route match → route middleware (`auth`, `can:`) → Form Request `authorize()` → controller. Any of these can return early.
+**Definition:** The **request lifecycle** is the ordered path a request takes through the framework. In Laravel it is `public/index.php` → HTTP Kernel → global middleware → route matching → route middleware (`auth`, `can:`) → Form Request (`authorize()` then `rules()`) → controller → response back through middleware.
+
+**Answer:** Any step before the controller can stop the request. A 403 usually comes from `can:` middleware (a policy) or from a Form Request whose `authorize()` returns `false`.
 
 > [!remember] An **airport**: check-in (global middleware), security (`auth`), passport control (`can:`/policy), boarding pass check (Form Request) — and only then the plane (controller).
 
@@ -37,7 +39,12 @@ A logged-in user edits another team's project. What's the earliest point that ca
 > [!check] Once the user and project are both known (route model binding), the policy via `can:` middleware or the Form Request can deny it.
 
 ### How do you test checkout without calling the real shipping API? {mid, hot, id=1l9ihr}
-**Short answer:** Depend on an **interface** (`ShippingQuotes`), bind the real adapter in the container, and swap in a fake in tests with `$this->app->instance()` or `Http::fake()`.
+**Key terms**
+- **Service container:** Laravel's dependency-injection container. It builds objects and resolves their dependencies.
+- **Binding:** telling the container which concrete class to use for an interface (`bind(ShippingQuotes::class, UpsAdapter::class)`).
+- **Test double (fake/mock):** a stand-in object used in tests instead of a real dependency.
+
+**Answer:** Depend on an **interface** (`ShippingQuotes`), bind the real adapter in the container, and swap in a fake in tests with `$this->app->instance()` or `Http::fake()`.
 
 > [!remember] A **flight simulator**: same cockpit (interface), fake sky (fake adapter). The pilot (checkout code) can't tell the difference.
 
@@ -59,7 +66,11 @@ The fake times out. What should the test assert about the total?
 > [!check] It follows the policy you defined (for example the order stays pending). It must never silently charge zero shipping.
 
 ### `register()` vs `boot()` in a service provider? {mid, id=1qgbu1}
-**Short answer:** `register()` only **binds** things into the container. `boot()` runs after **all** providers are registered, so that's where you **use** other services (listeners, routes, macros).
+**Definitions**
+- **Service provider:** the class where a Laravel package or app registers its services during boot.
+- **`register()`:** runs first for every provider. It should only **bind** things into the service container.
+- **`boot()`:** runs after **all** providers are registered. This is where you **use** other services (event listeners, routes, gates, macros).
+- **Key difference:** `register` puts things in the container, `boot` uses them. Resolving another service inside `register` can fail because that service may not be registered yet.
 
 > [!remember] `register()` is **everyone putting their tools on the table**. `boot()` is **starting work**. Don't grab a tool before everyone has put theirs down.
 
@@ -78,7 +89,11 @@ Where do the tax-client binding and the listener that uses it go?
 > [!check] Binding in `register()`, listener in `boot()`.
 
 ### How do facades work, and how do you test a `Storage` upload? {mid, id=1fdg4p}
-**Short answer:** A facade is a static-looking proxy that resolves a real object from the container. That's why `Storage::fake('s3')` can swap it for an in-memory disk in tests.
+**Key terms**
+- **Facade:** a class that provides a **static-looking interface** (`Storage::put()`) to an object resolved from the service container.
+- **`Storage::fake()`:** replaces the real disk with a temporary local one for the test.
+
+**Answer:** A facade is a static-looking proxy that resolves a real object from the container. That's why `Storage::fake('s3')` can swap it for an in-memory disk in tests.
 
 > [!remember] A facade is a **TV remote**. It looks like it does everything itself, but it just signals the real TV (the container object). Swap the TV and the remote still works.
 
@@ -100,7 +115,12 @@ Send an invalid image, then a valid one. What side effects should each have?
 > [!check] Invalid: no file and no saved path. Valid: a saved path that exists on the fake disk.
 
 ### How do you safely implement multi-tenancy from a tenant header or subdomain? {basic, hot, id=1e6h3u}
-**Short answer:** Treat the header as a **request**, not a fact. Authenticate → verify the user **belongs** to that tenant → set tenant context → then run tenant-scoped queries.
+**Key terms**
+- **Multi-tenancy:** one application serving many customers (tenants) whose data must be kept separate.
+- **Tenant context:** the "current tenant" for this request, used to scope every query.
+- **Single-database vs database-per-tenant:** all tenants in shared tables with a `tenant_id` column, vs a separate database for each tenant.
+
+**Answer:** Treat the header as a **request**, not a fact. Authenticate → verify the user **belongs** to that tenant → set tenant context → then run tenant-scoped queries.
 
 > [!remember] Saying "I'm from company B" at reception doesn't get you into B's office. Reception **checks your badge** first.
 
@@ -122,7 +142,9 @@ A user in company A requests company B. Sketch the middleware flow.
 ## Eloquent & Database
 
 ### What is the N+1 problem and how do you prove you fixed it? {mid, hot, id=iemqnv}
-**Short answer:** 1 query for the list plus 1 per row for a relation. Fix it with eager loading: `Order::with('customer')->paginate(50)`. Prove it by counting queries at page size 5 vs 50. The count should stay the same.
+**Definition:** The **N+1 query problem** happens when code runs **1 query** to load a list and then **1 more query per item** to load a related record. 50 orders + their customers = 51 queries.
+
+**Answer:** Fix it with **eager loading** (`Order::with('customer')`), which loads all related rows in one extra query. Prove the fix by checking that the query count stays the same at page size 5 and page size 50.
 
 > [!remember] A waiter brings 50 plates **one trip each**. Eager loading is one trip with a **trolley**.
 
@@ -142,7 +164,9 @@ Render 5 orders, then 50. Predict the query counts with lazy vs eager loading.
 > [!check] Lazy: 6 → 51. Eager: 2 → 2.
 
 ### What is mass assignment, and how do you stop a user setting `is_admin`? {basic, hot, id=1fcnj4}
-**Short answer:** Mass assignment fills many attributes from an array. Pass **only validated, allowed fields** (`$request->validated()`) and use `$fillable` as a second guard. Changing a role is a separate, authorised action.
+**Definition:** **Mass assignment** means filling many model attributes at once from an array, e.g. `User::create($request->all())`. The vulnerability: a user adds an extra field (`is_admin=1`) to the request and it gets saved.
+
+**Answer:** Save only validated fields (`$request->validated()`), and restrict which attributes may be mass-assigned with `$fillable` (an allow-list) or `$guarded` (a deny-list).
 
 > [!remember] `$fillable` is a **guest list** at a party. `is_admin` isn't on the list, so it's not getting in, however it's dressed.
 
@@ -163,7 +187,11 @@ A normal user submits a name plus `is_admin=1`. What persists?
 > [!check] The name only (or the request is rejected). The role stays unchanged.
 
 ### Where do you store a user's role if it differs per team? {mid, hot, id=hid6v6}
-**Short answer:** On the **pivot**, the membership between user and team. Use `belongsToMany(Team::class)->withPivot('role')` with a unique `(user_id, team_id)`.
+**Key terms**
+- **Many-to-many relationship:** each user can belong to many teams and each team has many users, linked through a **pivot (junction) table** (`team_user`).
+- **Pivot attributes:** extra columns on the junction table that describe the relationship itself (e.g. `role`).
+
+**Answer:** On the **pivot**, the membership between user and team. Use `belongsToMany(Team::class)->withPivot('role')` with a unique `(user_id, team_id)`.
 
 > [!remember] Your **job title belongs to the employment contract**, not to you. You can be a manager at one company and a consultant at another.
 
@@ -182,7 +210,11 @@ Lee is an editor on Red and a viewer on Blue. Red promotes Lee. What changes?
 > [!check] Only the Red membership row. The user and the Blue membership are untouched.
 
 ### How do casts and API Resources keep types consistent? {basic, id=1fb8xl}
-**Short answer:** **Validate** the input (`'enabled' => 'boolean'`), **cast** in the model (`'enabled' => 'boolean'`), and **shape** the output with an API Resource. Then the database and JSON always agree.
+**Key terms**
+- **Attribute casting:** Eloquent automatically converting a column to a PHP type when reading and writing (`'enabled' => 'boolean'`).
+- **API Resource:** a class that transforms a model into the JSON shape the API returns.
+
+**Answer:** **Validate** the input (`'enabled' => 'boolean'`), **cast** in the model (`'enabled' => 'boolean'`), and **shape** the output with an API Resource. Then the database and JSON always agree.
 
 > [!remember] Input customs (validation) → storage label (cast) → shop window (Resource). Three checkpoints, one truth.
 
@@ -201,7 +233,10 @@ Submit both accepted "off" values. What does the response show?
 > [!check] Both store the same value and serialize as JSON `false`.
 
 ### Global scope vs local scope — when do you use each? {mid, id=bmc1hj}
-**Short answer:** **Global** scope = a default filter applied to every query (hide archived, tenant). **Local** scope = an optional filter you call (`->overdue()`). Remove a global scope only where explicitly allowed.
+**Definitions**
+- **Global scope:** a query constraint applied **automatically to every query** on a model (e.g. hide archived rows, or filter by tenant). `SoftDeletes` is a built-in global scope.
+- **Local scope:** a reusable query constraint you **call explicitly**, defined as `scopeOverdue()` and used as `Order::overdue()`.
+- **Key difference:** global = always on unless removed. Local = off unless called.
 
 > [!remember] A global scope is the **default dress code** for everyone. A local scope is **an outfit you pick** when you want it.
 
@@ -223,7 +258,12 @@ Active and archived orders exist in two tenants. What does tenant A's support re
 > [!check] All of A's orders (both statuses), and zero rows from B.
 
 ### Why can `chunk()` skip rows when updating them, and what do you use instead? {senior, hot, id=14xhmf}
-**Short answer:** `chunk()` uses OFFSET. If you update rows so they **leave** the filtered set, the next offset skips rows. Use `chunkById()` (`WHERE id > last_id`) or `lazyById()`.
+**Key terms**
+- **`chunk()`:** processes query results in pages using `LIMIT/OFFSET`.
+- **`chunkById()`:** processes results in pages using `WHERE id > last_id`, a stable cursor.
+- **Offset drift:** rows shifting position between pages because earlier rows were changed or removed from the result set.
+
+**Answer:** `chunk()` uses OFFSET. If you update rows so they **leave** the filtered set, the next offset skips rows. Use `chunkById()` (`WHERE id > last_id`) or `lazyById()`.
 
 > [!remember] Reading page 2 of a list while **tearing out the pages you've read**. Page 2 is now what used to be page 3.
 
@@ -242,7 +282,12 @@ Pending IDs are 1–6 with chunk size 2. Mark 1, 2 done, then take offset 2 of w
 > [!check] Offset 2 picks 5 and 6, so 3 and 4 are skipped. A cursor after ID 2 continues at 3.
 
 ### Two users buy the last seat at the same time. How do you prevent double booking? {senior, hot, id=1cthzl}
-**Short answer:** `DB::transaction()` + `lockForUpdate()` on the seat row → check availability → write the reservation → commit. The second request waits, then sees it's taken.
+**Key terms**
+- **Race condition:** a bug where the result depends on the timing of concurrent operations.
+- **Pessimistic locking (`SELECT ... FOR UPDATE`, `lockForUpdate()`):** locking rows when you read them so other transactions must wait until you commit.
+- **Optimistic locking:** not locking. Instead you check a version or condition at write time and retry if it changed.
+
+**Answer:** `DB::transaction()` + `lockForUpdate()` on the seat row → check availability → write the reservation → commit. The second request waits, then sees it's taken.
 
 > [!remember] A **single fitting-room key**: whoever holds it goes in. The other waits outside, then finds the room occupied.
 
@@ -268,7 +313,12 @@ Walk two transactions through the same seat.
 > [!check] The second waits for the lock, then sees it's reserved and returns "unavailable".
 
 ### How do you add a required column with zero downtime? {basic, id=nhmi24}
-**Short answer:** **Expand → migrate → contract.** Add it nullable → deploy code that writes it → backfill → stop old writers → make it `NOT NULL`.
+**Key terms**
+- **Zero-downtime migration:** changing the schema while the application keeps serving traffic.
+- **Expand/contract (parallel change):** first add the new structure in a backward-compatible way (expand), migrate code and data, then remove or tighten the old structure (contract).
+- **Backfill:** populating a new column for existing rows.
+
+**Answer:** **Expand → migrate → contract.** Add it nullable → deploy code that writes it → backfill → stop old writers → make it `NOT NULL`.
 
 > [!remember] Renovating a bridge while traffic flows: build the new lane, move cars over, **then** close the old one.
 
@@ -291,7 +341,12 @@ The backfill finishes, but an old worker still inserts nulls. What's missing?
 ## Queues, Events & Jobs
 
 ### A queued job can't find the order that dispatched it. Why? {mid, hot, id=1r78d3}
-**Short answer:** The job ran **before the transaction committed**. Use `->afterCommit()` (or `after_commit => true` in the queue config). For "never lose it", use an outbox. [Laravel docs](https://laravel.com/docs/12.x/queues#jobs-and-database-transactions)
+**Key terms**
+- **Queued job:** work pushed onto a queue and executed later by a separate worker process.
+- **Transaction commit visibility:** changes made inside a transaction are invisible to other connections until it commits.
+- **`afterCommit()`:** delays dispatching a job until the surrounding database transaction has committed.
+
+**Answer:** The job ran **before the transaction committed**. Use `->afterCommit()` (or `after_commit => true` in the queue config). For "never lose it", use an outbox. [Laravel docs](https://laravel.com/docs/12.x/queues#jobs-and-database-transactions)
 
 > [!remember] Sending the courier to pick up a parcel **before you've finished packing it**. They arrive and find nothing.
 
@@ -310,7 +365,11 @@ Compare a rollback vs a crash right after commit. Which does `afterCommit` solve
 > [!check] Rollback: correctly, no job. Crash after commit: the job may be lost, and that's the outbox's job.
 
 ### Why might a model observer not fire? {mid, id=1658ay}
-**Short answer:** Mass updates (`Order::where(...)->update()`) run one SQL query. **No models are loaded, so no events fire.** Don't hide critical business actions in observers.
+**Key terms**
+- **Model events / observers:** Eloquent hooks (`creating`, `updated`, `deleted`…) that run when a **model instance** is saved or deleted.
+- **Mass (bulk) update:** `Model::where(...)->update([...])` runs one SQL `UPDATE` without loading models, so no model events fire.
+
+**Answer:** Mass updates (`Order::where(...)->update()`) run one SQL query. **No models are loaded, so no events fire.** Don't hide critical business actions in observers.
 
 > [!remember] An observer is a **doorbell**. A bulk update climbs through the window, so no ring.
 
@@ -329,7 +388,12 @@ Three orders are shipped via one bulk update. What lets you recover the missing 
 > [!check] A per-order delivery record that a retrying job can find.
 
 ### A scheduled task runs 3 times after scaling to 3 servers. Fix? {basic, id=ut6zeb}
-**Short answer:** `->onOneServer()` (needs a shared cache lock: Redis, DB or Memcached) so only one server runs it. Add `->withoutOverlapping()` if a run can last longer than the interval.
+**Key terms**
+- **Task scheduler:** Laravel's cron-driven scheduler (`schedule:run` every minute) that runs tasks defined in code.
+- **`onOneServer()`:** uses a shared cache lock so a scheduled task runs on only one server per scheduled time.
+- **`withoutOverlapping()`:** prevents a new run of a task while the previous run is still going.
+
+**Answer:** `->onOneServer()` (needs a shared cache lock: Redis, DB or Memcached) so only one server runs it. Add `->withoutOverlapping()` if a run can last longer than the interval.
 
 > [!remember] Three alarm clocks in three rooms: everyone gets up. `onOneServer` = **one shared alarm**.
 
@@ -351,7 +415,10 @@ Two schedulers start at midnight while yesterday's report still runs. Name the t
 ## Auth & Security
 
 ### Sanctum vs Passport — when do you use each? {mid, hot, id=k24adf}
-**Short answer:** **Sanctum** is for your own SPA (cookie session + CSRF) and simple API tokens for mobile apps. **Passport** is a full OAuth2 server, for third-party apps acting on behalf of users.
+**Definitions**
+- **Sanctum:** Laravel's lightweight auth package. It offers cookie-based session auth for your own SPA, plus simple personal API tokens for mobile apps and scripts.
+- **Passport:** a full **OAuth2 server** implementation. It issues access and refresh tokens with scopes so **third-party apps** can act on behalf of users.
+- **Key difference:** Sanctum authenticates *your own* clients. Passport lets *other people's* apps get delegated access.
 
 > [!remember] Sanctum is **your house key** (for family). Passport is a **valet key** you hand to strangers, limited and revocable.
 
@@ -371,7 +438,10 @@ A user revokes one partner but stays signed in. How?
 > [!check] Delete that partner's grant and tokens. The SPA session is independent.
 
 ### Gates vs policies? {mid, id=1quo4a}
-**Short answer:** **Policies** = rules about a **model** ("can update *this* post"). **Gates** = general abilities ("can manage billing"). Always check on the server.
+**Definitions**
+- **Gate:** a closure that answers a yes/no authorization question not tied to a specific model, e.g. `Gate::define('manage-billing', ...)`.
+- **Policy:** a class that groups authorization rules for **one model**, e.g. `PostPolicy@update(User $user, Post $post)`.
+- **Key difference:** gates are for general abilities, policies are for actions on a particular record. Both must be checked on the server.
 
 > [!remember] A policy is the **lock on each room**. A gate is **access to the building's control panel**.
 
@@ -393,7 +463,12 @@ An editor has posts in teams A and B but belongs only to A. Expected outcomes?
 > [!check] Edit in A is allowed (if the role permits). Edit in B is denied.
 
 ### How does Blade prevent XSS, and when is it unsafe? {mid, hot, id=1fqfim}
-**Short answer:** `{{ $x }}` escapes HTML (safe). `{!! $x !!}` prints raw (dangerous). For allowed formatting, **sanitize** with an allow-list (HTMLPurifier) before printing raw.
+**Key terms**
+- **Output escaping:** converting special HTML characters (`<`, `>`, `&`, `"`) into entities so the browser shows them as text instead of running them as markup.
+- **`{{ }}` vs `{!! !!}`:** Blade's escaped output vs raw (unescaped) output.
+- **Sanitization:** removing disallowed tags and attributes from HTML while keeping an allow-list (e.g. HTMLPurifier).
+
+**Answer:** `{{ $x }}` escapes HTML (safe). `{!! $x !!}` prints raw (dangerous). For allowed formatting, **sanitize** with an allow-list (HTMLPurifier) before printing raw.
 
 > [!remember] `{{ }}` puts the text **behind glass**: you see it, it can't touch you. `{!! !!}` removes the glass.
 
@@ -415,7 +490,11 @@ The comment `<b>hi</b>` is shown in a plain-text preview. What appears?
 ## Performance & Caching
 
 ### A page takes 900 ms but PHP CPU is only 50 ms. Where's the time? {senior, hot, id=4q2fkd}
-**Short answer:** **Waiting**: database queries, connection waits, external HTTP calls, cache round trips. Trace one slow request (Telescope, Debugbar, New Relic, OpenTelemetry) and fix the biggest span.
+**Key terms**
+- **Wall-clock time vs CPU time:** total elapsed time for the request vs the time the CPU actually spent executing your code.
+- **APM / distributed tracing:** tools that record each step (span) of a request with its duration, such as DB queries and HTTP calls.
+
+**Answer:** **Waiting**: database queries, connection waits, external HTTP calls, cache round trips. Trace one slow request (Telescope, Debugbar, New Relic, OpenTelemetry) and fix the biggest span.
 
 > [!remember] A chef cooks for 50 seconds but the meal takes 15 minutes. The time went to **waiting for deliveries**, not cooking.
 
@@ -434,7 +513,12 @@ A trace shows 20 × 40 ms customer reads in sequence. How much can batching save
 > [!check] About 800 ms is spent there. Batching recovers most of it, minus the cost of one bigger query.
 
 ### When should you invalidate a cache after an update? {senior, id=830vf8}
-**Short answer:** **After the transaction commits.** If you evict before the commit, another request can re-cache the **old** value.
+**Key terms**
+- **Cache invalidation:** removing or updating cached data when the source data changes.
+- **Cache-aside:** the app reads the cache first. On a miss it reads the DB and stores the result in the cache.
+- **Race condition:** here, a reader re-caching the old value between your eviction and your commit.
+
+**Answer:** **After the transaction commits.** If you evict before the commit, another request can re-cache the **old** value.
 
 > [!remember] Don't take down the old price tag until the **new one is printed**. Otherwise a helpful colleague puts the old tag back.
 
@@ -454,7 +538,12 @@ A read happens between an early evict and the commit. What stays cached?
 > [!check] The old price, until the next eviction or expiry.
 
 ### Why does Laravel Octane show the previous user's data? {senior, id=1d0u82}
-**Short answer:** Octane keeps the app **in memory across requests**. A singleton or static property holding user, locale or tenant data **leaks into the next request**.
+**Key terms**
+- **Laravel Octane:** runs Laravel on long-lived application servers (Swoole, RoadRunner, FrankenPHP). The app boots **once** and serves many requests from memory.
+- **Singleton binding:** one shared instance for the lifetime of the container, which under Octane means across requests.
+- **Scoped binding:** one instance per request (or job) lifecycle, reset afterwards.
+
+**Answer:** Octane keeps the app **in memory across requests**. A singleton or static property holding user, locale or tenant data **leaks into the next request**.
 
 > [!remember] Classic PHP-FPM is a **fresh hotel room every night**. Octane is the **same room reused**. If you don't clean it, the next guest finds your stuff.
 
@@ -476,7 +565,12 @@ Why does alternating requests on one warm worker test better than restarting?
 ## Testing & Misc
 
 ### Unit tests pass but the API fails. Which test do you add? {mid, id=12zv82}
-**Short answer:** A **feature test** that sends a real HTTP request through routing, middleware, validation and the DB, with a fake payment gateway. Assert both the response and the DB state.
+**Key terms**
+- **Unit test:** tests one class or function in isolation, with dependencies replaced.
+- **Feature (integration) test:** sends a real HTTP request through routing, middleware, validation and the database.
+- **Contract test:** checks that a real external API still behaves the way your code expects.
+
+**Answer:** A **feature test** that sends a real HTTP request through routing, middleware, validation and the DB, with a fake payment gateway. Assert both the response and the DB state.
 
 > [!remember] Testing the engine on a bench (unit) vs **driving the car around the block** (feature).
 
@@ -498,7 +592,12 @@ The fake gateway times out. What must be stored before a retry?
 > [!check] A refund with a stable idempotency key and status "pending/unknown", reconciled before trying again.
 
 ### How do you share validation rules between endpoints? {basic, id=jioohs}
-**Short answer:** Use a shared **Form Request** or custom **Rule** object for input shape. Check business state (is the coupon still available?) **atomically inside the operation**.
+**Key terms**
+- **Form Request:** a Laravel class that holds a request's validation rules and authorization check.
+- **Custom rule object:** a reusable validation rule class (`implements ValidationRule`).
+- **TOCTOU (time-of-check to time-of-use):** a race where something checked as valid changes before it is used.
+
+**Answer:** Use a shared **Form Request** or custom **Rule** object for input shape. Check business state (is the coupon still available?) **atomically inside the operation**.
 
 > [!remember] Validation checks **the coupon looks real**. The till checks **it hasn't been used up**, at the moment you pay.
 
@@ -517,7 +616,11 @@ The coupon passes validation, but another buyer uses the last redemption first. 
 > [!check] The redemption operation, at write time.
 
 ### A secret column leaked into an API response. How do you prevent it? {basic, id=m2ml9h}
-**Short answer:** Never return models directly. Use **API Resources** that list public fields explicitly. Use `whenLoaded()` for relations to avoid hidden N+1.
+**Key terms**
+- **Over-exposure (excessive data exposure):** an API returning more fields than the client needs, including sensitive ones. It's in the OWASP API Top 10.
+- **API Resource:** an explicit allow-list of the fields a model exposes in JSON.
+
+**Answer:** Never return models directly. Use **API Resources** that list public fields explicitly. Use `whenLoaded()` for relations to avoid hidden N+1.
 
 > [!remember] A Resource is a **shop window**: you choose what's displayed. Returning a model is **opening the stockroom**.
 

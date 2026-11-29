@@ -17,7 +17,11 @@ blurb: Measure first, then fix the biggest wait — backend, database, frontend 
 ## Backend
 
 ### You have one day to make checkout faster. How do you pick what to fix? {mid, hot, id=14i8is}
-**Short answer:** **Trace real slow requests** → find the **longest step on the critical path** → fix that one → re-run the **same workload** and compare p95, errors and throughput.
+**Key terms**
+- **Critical path:** the sequence of steps that determines total request time. Speeding up anything else doesn't help.
+- **Amdahl's law:** the speed-up from optimising one part is limited by how much of the total time that part takes.
+
+**Answer:** **Trace real slow requests** → find the **longest step on the critical path** → fix that one → re-run the **same workload** and compare p95, errors and throughput.
 
 > [!remember] A road trip is slow. Don't polish the car; find the **traffic jam**. Fixing a 1-minute stop can't save 1 hour.
 
@@ -37,7 +41,12 @@ blurb: Measure first, then fix the biggest wait — backend, database, frontend 
 > [!check] 200 ms.
 
 ### What would you cache on a product page, and for how long? {mid, hot, id=m7f5d8}
-**Short answer:** **Different TTLs per field.** Description and images: long (hours, CDN). Price: short, **keyed by region/price list**. Stock: very short or live. **Checkout always re-checks** price and stock from the source.
+**Key terms**
+- **TTL (time to live):** how long a cached item is valid.
+- **Cache key:** the identifier for a cached value. It must include every input that changes the result.
+- **Staleness:** how out-of-date a cached copy is allowed to be.
+
+**Answer:** **Different TTLs per field.** Description and images: long (hours, CDN). Price: short, **keyed by region/price list**. Stock: very short or live. **Checkout always re-checks** price and stock from the source.
 
 > [!remember] A **shop window display** can be a day old. The **price tag at the till** must be today's.
 
@@ -56,7 +65,9 @@ Two regions see different prices for one SKU. What must the key and checkout inc
 > [!check] Region or price-list version in the key. Checkout re-verifies the quote.
 
 ### What is a cache stampede, and how do you prevent it? {senior, id=1awxor}
-**Short answer:** A hot key expires and **thousands of requests miss at once**, all hitting the DB. Fix it with **request coalescing / locking** (one refreshes, others wait or get stale), **stale-while-revalidate**, and **TTL jitter** for many keys.
+**Definition:** A **cache stampede** (also called *thundering herd* or *dog-piling*) happens when a popular cache entry expires and **many concurrent requests miss at the same time**, all recomputing the value and overloading the database.
+
+**Answer:** Let only one request refresh the key (a lock or request coalescing) while others wait or receive the stale value (stale-while-revalidate). Add random jitter to TTLs so many keys don't expire together.
 
 > [!remember] The **coffee machine runs out**: one person refills it while the rest wait. You don't want **2,000 people refilling** at once.
 
@@ -76,7 +87,12 @@ All requests hit one expired key. Jitter or coalescing?
 > [!check] Coalescing.
 
 ### How do you size a DB connection pool? {mid, id=wofq1o}
-**Short answer:** Use **Little's Law**: connections needed ≈ requests/s × seconds each holds a connection. Add burst headroom, and cap the **total across all replicas** below what the DB handles well. Bigger isn't faster.
+**Key terms**
+- **Connection pool:** a set of reusable open DB connections.
+- **Little's Law:** L = λ × W. The average number of items in a system = arrival rate × average time each spends.
+- **Pool wait (acquire time):** how long a request waits to get a free connection.
+
+**Answer:** Use **Little's Law**: connections needed ≈ requests/s × seconds each holds a connection. Add burst headroom, and cap the **total across all replicas** below what the DB handles well. Bigger isn't faster.
 
 > [!remember] A **car wash with 10 bays**: adding 50 more queue lanes doesn't wash cars faster. It only jams the exit.
 
@@ -96,7 +112,12 @@ All requests hit one expired key. Jitter or coalescing?
 > [!check] About 10.
 
 ### An API returns 2 MB to show 10 rows. What do you fix? {mid, hot, id=1h8w1d}
-**Short answer:** **Paginate and select only the needed fields on the server.** Slicing on the client doesn't save the DB, serialization or network costs, which have already happened.
+**Key terms**
+- **Over-fetching:** returning more data than the client uses.
+- **Pagination:** returning results in pages (`LIMIT` + cursor).
+- **Projection:** selecting only specific columns instead of `SELECT *`.
+
+**Answer:** **Paginate and select only the needed fields on the server.** Slicing on the client doesn't save the DB, serialization or network costs, which have already happened.
 
 > [!remember] Ordering the **whole menu** to eat one dish, then throwing the rest away.
 
@@ -118,7 +139,12 @@ The client slices 10 of 1,000. What did you not save?
 ## Database
 
 ### How do you prove an index will help a slow query? {mid, hot, id=tw4lhl}
-**Short answer:** **`EXPLAIN ANALYZE`** on realistic data. Look at **rows read vs rows returned**, seq scans and sorts. Add an index matching **filter columns then sort column**, then compare the plans. Remember: every index slows writes.
+**Key terms**
+- **Query plan:** the database's chosen strategy for running a query (which indexes, join methods, sort).
+- **`EXPLAIN ANALYZE`:** runs the query and shows the actual plan with real row counts and timings.
+- **Selectivity:** the fraction of rows a condition matches. Low fractions benefit most from an index.
+
+**Answer:** **`EXPLAIN ANALYZE`** on realistic data. Look at **rows read vs rows returned**, seq scans and sorts. Add an index matching **filter columns then sort column**, then compare the plans. Remember: every index slows writes.
 
 > [!remember] Reading every page of a book to find "invoice" vs **using the index at the back**.
 
@@ -141,7 +167,10 @@ Filter by account and order by creation time. Index and expected plan?
 > [!check] `(account_id, created_at)`. An ordered index range scan that stops near the limit.
 
 ### Offset vs cursor (keyset) pagination? {senior, hot, id=1fa7b2}
-**Short answer:** `OFFSET 80000` still **reads and discards** 80k rows, and **shifts** when rows are inserted (duplicates or skips). **Cursor**: `WHERE (created_at, id) < (:ts, :id) ORDER BY created_at DESC, id DESC LIMIT 20`. Fast and stable.
+**Definitions**
+- **Offset pagination:** `LIMIT 20 OFFSET 8000`. The database still reads and discards the first 8,000 rows, and inserted or deleted rows shift the pages.
+- **Cursor (keyset) pagination:** `WHERE (created_at, id) < (:last_ts, :last_id) ORDER BY created_at DESC, id DESC LIMIT 20`. It continues **after the last row seen** using an index.
+- **Key difference:** offset is simple and allows jumping to page N, but gets slow and unstable on big or changing data. A cursor is fast and stable, but only supports next and previous pages.
 
 > [!remember] Offset = "**skip the first 80,000 people** in the queue" (you still count them). Cursor = "**start after the person in the red hat**".
 
@@ -163,10 +192,10 @@ Two posts share a timestamp and the page ends at ID 42 (desc). What comes next?
 ## Frontend
 
 ### What are Core Web Vitals? {mid, hot, id=1lzf3m}
-**Short answer:**
-- **LCP** (Largest Contentful Paint), *loading*: main content visible, ≤ 2.5 s.
-- **INP** (Interaction to Next Paint), *responsiveness*: ≤ 200 ms.
-- **CLS** (Cumulative Layout Shift), *stability*: ≤ 0.1.
+**Definition:** **Core Web Vitals** are Google's three user-experience metrics, measured on real users:
+- **LCP (Largest Contentful Paint):** when the largest visible element (hero image, heading) has rendered. Good ≤ 2.5 s.
+- **INP (Interaction to Next Paint):** how long the page takes to visually respond to user interactions. Good ≤ 200 ms.
+- **CLS (Cumulative Layout Shift):** how much visible content moves unexpectedly. Good ≤ 0.1.
 
 > [!remember] A restaurant: **LCP** = how fast the food arrives. **INP** = how fast the waiter responds when you wave. **CLS** = whether the **table moves** while you're eating.
 
@@ -187,7 +216,12 @@ Late hero, a click stuck behind a long task, an ad pushing the button. Map each 
 > [!check] LCP, INP, CLS.
 
 ### How do you remove heavy code from the initial bundle? {mid, hot, id=zm4i4v}
-**Short answer:** **Code-split** with dynamic `import()` at route or feature boundaries (`React.lazy`). Analyse with a bundle visualiser first. Preload on hover or intent so the first click isn't slow.
+**Key terms**
+- **Bundle:** the JavaScript files produced by a build tool (Vite, webpack) for the browser.
+- **Code splitting:** splitting the bundle into chunks loaded on demand with dynamic `import()`.
+- **Tree shaking:** removing unused exports from the bundle at build time.
+
+**Answer:** **Code-split** with dynamic `import()` at route or feature boundaries (`React.lazy`). Analyse with a bundle visualiser first. Preload on hover or intent so the first click isn't slow.
 
 > [!remember] Don't carry **the whole toolbox** to every job. Bring the screwdriver, and **fetch the drill** when needed.
 
@@ -209,7 +243,12 @@ Which two traces verify the change?
 > [!check] Cold checkout without the editor chunk, and opening the editor loads it with an acceptable delay.
 
 ### How do you serve images efficiently? {basic, id=72ppuq}
-**Short answer:** **Responsive images** (`srcset` + `sizes`), modern formats (AVIF/WebP), correct dimensions (no CLS), **lazy-load** below the fold, **prioritise** the hero, served from a CDN.
+**Key terms**
+- **Responsive images (`srcset`, `sizes`):** offering several image widths so the browser downloads the one that fits the layout and screen density.
+- **Device pixel ratio (DPR):** physical pixels per CSS pixel (2 on most phones).
+- **Lazy loading (`loading="lazy"`):** deferring off-screen images until the user scrolls near them.
+
+**Answer:** **Responsive images** (`srcset` + `sizes`), modern formats (AVIF/WebP), correct dimensions (no CLS), **lazy-load** below the fold, **prioritise** the hero, served from a CDN.
 
 > [!remember] Don't send a **billboard poster** to display a **postage stamp**.
 
@@ -231,7 +270,9 @@ A 300 CSS px slot at 2× DPR. Which source width?
 > [!check] About 600 px.
 
 ### What is list virtualization? {mid, hot, id=d3w3yh}
-**Short answer:** Render **only the rows on screen** (plus a few extra as overscan) and recycle them while scrolling. 10,000 rows in memory, about 30 in the DOM.
+**Definition:** **List virtualization** (also called *windowing*) means rendering **only the rows currently visible** in the scroll area (plus a few extra) and reusing them while scrolling, instead of creating DOM nodes for every row.
+
+**Answer:** It saves DOM creation, layout and memory: about 30 rows mounted instead of 10,000.
 
 > [!remember] A **train window**: you only see a few fields at a time, yet the whole countryside exists.
 
@@ -251,7 +292,9 @@ A 300 CSS px slot at 2× DPR. Which source width?
 > [!check] About 30 (20 visible + 10 overscan).
 
 ### What is layout thrashing? {senior, id=e90ekh}
-**Short answer:** Alternating **DOM writes and reads** (`style.width = …` then `offsetWidth`) forces the browser to **recalculate layout every time**. **Batch all reads, then all writes.**
+**Definition:** **Layout thrashing** (forced synchronous layout) happens when JavaScript **alternates between writing styles and reading layout properties** (`offsetWidth`, `getBoundingClientRect`). Each read forces the browser to recalculate layout immediately.
+
+**Answer:** Do all the reads first, then all the writes (or schedule writes in `requestAnimationFrame`).
 
 > [!remember] Asking a tailor to **re-measure you after every single stitch**. Measure once, then sew.
 
@@ -278,7 +321,12 @@ Reorder: read A, write A, read B, write B.
 ## Load Testing
 
 ### Load test looks great, production melts. Why? {senior, id=1s1584}
-**Short answer:** **Closed model** (N virtual users waiting for replies) **sends less traffic as the system slows**, hiding the problem. Real users arrive independently: use an **open model** (a fixed arrival rate) and track queue growth.
+**Key terms**
+- **Closed workload model:** a fixed number of virtual users, each waiting for a response before sending the next request.
+- **Open workload model:** requests arrive at a fixed rate regardless of how fast the system responds, like real users.
+- **Coordinated omission:** a measurement error where slow responses reduce the load generated, hiding real latency.
+
+**Answer:** **Closed model** (N virtual users waiting for replies) **sends less traffic as the system slows**, hiding the problem. Real users arrive independently: use an **open model** (a fixed arrival rate) and track queue growth.
 
 > [!remember] Testing a shop with **10 customers who wait politely**. In real life, **new customers keep walking in** regardless of the queue.
 
@@ -298,7 +346,12 @@ Reorder: read A, write A, read B, write B.
 > [!check] About 3,000 requests.
 
 ### Why use percentiles instead of averages? {mid, id=132zu7}
-**Short answer:** Averages **hide the slow tail**. p50 = a typical user, **p95/p99** = your unhappiest users (often the biggest customers, with the most data). Report them with throughput and errors.
+**Key terms**
+- **Mean (average):** the sum divided by the count. It's sensitive to outliers and hides the distribution.
+- **Percentile:** p95 = 95% of requests were faster than this value.
+- **Tail latency:** the slowest requests (p99, p99.9).
+
+**Answer:** Averages **hide the slow tail**. p50 = a typical user, **p95/p99** = your unhappiest users (often the biggest customers, with the most data). Report them with throughput and errors.
 
 > [!remember] Bill Gates walks into a café: the **average** wealth is now billions, but nobody else got richer. The average lies.
 

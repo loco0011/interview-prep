@@ -18,7 +18,9 @@ blurb: Indexes, joins, window functions, transactions, isolation, deadlocks, NoS
 ## SQL Fundamentals
 
 ### How do indexes work, and how do you choose one for a lookup? {basic, hot, id=1qyu2v}
-**Short answer:** A B-tree index is a **sorted copy of columns with pointers to rows**, so lookups take O(log n) instead of scanning everything. Index what you **filter and join on**, with the **real uniqueness scope**: `UNIQUE(partner_id, external_ref)`.
+**Definition:** An **index** is a separate data structure (usually a **B-tree**) that stores column values **in sorted order** with pointers to the table rows. The database can find matching rows in O(log n) instead of scanning the whole table. The cost is extra storage and slower inserts and updates.
+
+**Answer:** Index the column you search by, with its real uniqueness scope: `UNIQUE (partner_id, external_ref)` if references are unique only per partner.
 
 > [!remember] A **phone book** sorted by surname: you jump to "S" instead of reading every name.
 
@@ -38,7 +40,11 @@ Partners A and B both send ref 123. Which constraint allows both but catches A's
 > [!check] `UNIQUE(partner_id, external_ref)`.
 
 ### Composite index column order — what's the leftmost prefix rule? {mid, hot, id=1cil0z}
-**Short answer:** Index `(tenant, status, created_at)` is sorted by tenant, then status, then date. It's fully used when you filter **equality on the leading columns** and **sort or range on the next one**. Skip a middle column and the order after it is lost.
+**Key terms**
+- **Composite index:** an index on several columns, sorted by the first column, then the second within it, and so on.
+- **Leftmost prefix rule:** a composite index can be used for queries on its **leading columns in order**. `(a, b, c)` helps `a`, `a,b` and `a,b,c`, but not `b` alone.
+
+**Answer:** Index `(tenant, status, created_at)` is sorted by tenant, then status, then date. It's fully used when you filter **equality on the leading columns** and **sort or range on the next one**. Skip a middle column and the order after it is lost.
 
 > [!remember] A phone book sorted by **city → surname → first name**. "Smiths in Pune sorted by first name" is easy. "Everyone in Pune by first name" is not, because surnames are in the way.
 
@@ -58,7 +64,12 @@ Open-ticket inbox vs all-status inbox for one tenant. Which scans by date natura
 > [!check] The open-ticket one.
 
 ### Why did my LEFT JOIN drop customers with zero orders? {basic, hot, id=1o1ae4}
-**Short answer:** A `WHERE orders.status = 'paid'` removes the NULL rows LEFT JOIN created, so it acts like an INNER JOIN. Put the condition **in the `ON` clause** and `COUNT(o.id)`.
+**Key terms**
+- **INNER JOIN:** returns only rows that match in both tables.
+- **LEFT (OUTER) JOIN:** returns **all rows from the left table**, with `NULL`s where the right table has no match.
+- **ON vs WHERE:** `ON` decides how rows are matched during the join. `WHERE` filters the joined result afterwards.
+
+**Answer:** A `WHERE orders.status = 'paid'` removes the NULL rows LEFT JOIN created, so it acts like an INNER JOIN. Put the condition **in the `ON` clause** and `COUNT(o.id)`.
 
 > [!remember] Inviting everyone to a party (LEFT JOIN), then the bouncer says "**only people with a paid ticket**" (WHERE). Guests without tickets are thrown out.
 
@@ -82,7 +93,12 @@ A: no orders, B: 1 paid, C: 1 failed. Paid counts?
 > [!check] 0, 1, 0.
 
 ### WHERE vs HAVING — who spent over 500 last month? {basic, id=5hbcsa}
-**Short answer:** **WHERE** filters **rows before grouping** (last month's transactions). **HAVING** filters **groups after aggregation** (SUM > 500).
+**Definitions**
+- **`WHERE`:** filters **individual rows before** grouping. It cannot use aggregate functions.
+- **`HAVING`:** filters **groups after** `GROUP BY` and aggregation. It can use `SUM`, `COUNT` and so on.
+- **Key difference:** WHERE decides which rows go into the groups, HAVING decides which groups are returned.
+
+**Answer:** Put the "last month" date range in WHERE and `SUM(amount) > 500` in HAVING.
 
 > [!remember] WHERE = **which receipts go into the shoebox**. HAVING = **which shoeboxes add up to more than 500**.
 
@@ -107,7 +123,13 @@ HAVING SUM(amount) > 500;
 > [!check] 600.
 
 ### `ROW_NUMBER` vs `RANK` vs `DENSE_RANK` — top 2 salaries per department? {mid, hot, id=1dbast}
-**Short answer:** Use `DENSE_RANK()` with `PARTITION BY department ORDER BY salary DESC`, then filter `<= 2` in an outer query. Ties share a rank, with no gaps.
+**Definitions** (all are window functions that number rows within a partition)
+- **`ROW_NUMBER()`:** unique sequential numbers, with ties broken arbitrarily: 1, 2, 3.
+- **`RANK()`:** ties share a rank and the **next rank is skipped**: 1, 1, 3.
+- **`DENSE_RANK()`:** ties share a rank with **no gaps**: 1, 1, 2.
+- **Key difference:** how ties and the numbers after them are handled.
+
+**Answer:** For "everyone in the top two pay bands per department", use `DENSE_RANK() OVER (PARTITION BY dept ORDER BY salary DESC)` and keep rank ≤ 2.
 
 > [!remember] A race: **ROW_NUMBER** gives everyone a unique position (a photo-finish decides). **RANK** = two golds, **no silver**, then bronze. **DENSE_RANK** = two golds, **then silver**.
 
@@ -131,18 +153,34 @@ Salaries 100, 100, 90, 80. Dense ranks and rows returned?
 > [!check] 1, 1, 2, 3. The two 100s and the 90.
 
 ### Normalization vs snapshot: should old invoices change when an address changes? {mid, id=hucn2u}
-**Short answer:** No. **Current data** (the customer's address) is normalized, one source. **Historical facts** (the address *on that invoice*) are **snapshotted** at creation time.
+**Definitions**
+- **Normalization:** designing tables so **each fact is stored in exactly one place**. Related data is linked by foreign keys instead of being copied. This avoids update anomalies, where one change has to be made in many rows and some get missed. The common forms are 1NF, 2NF and 3NF.
+- **Denormalization:** deliberately **copying data** into another table, usually for read speed.
+- **Snapshot:** a specific kind of denormalization. You **copy the values as they were at a moment in time** into a record that must not change later (an invoice address, an order line's unit price).
+- **Key difference:** normalized data always shows the **current** value. A snapshot keeps the **historical** value even after the source changes.
+
+**Answer:** No. The customer's address stays normalized (one current record). The invoice stores a snapshot of the billing address from the day it was issued, because an invoice is a legal record of what happened at that time.
 
 > [!remember] Moving house doesn't change the address on **last year's letters**. They record **where you lived then**.
 
 #### How it works
-- Normalize to avoid update anomalies. Denormalize or snapshot for history, legal docs and read speed.
-- Same for prices on order lines: copy `unit_price` at purchase time.
+| | Normalized (customers table) | Snapshot (invoices table) |
+|---|---|---|
+| Stores | the **current** address | the address **at issue time** |
+| On address change | updated in one place | never changes |
+| Used for | shipping the next order | legal and audit record |
+
+- Same rule for prices: an order line copies `unit_price` at purchase time instead of pointing at `products.price`.
 
 > [!real] Updating product prices changed totals on old orders because lines referenced the product price instead of copying it.
 
 #### Senior follow-up
-**"Normal forms?"** 1NF atomic values, 2NF no partial dependency, 3NF no transitive dependency. In practice, 3NF plus deliberate denormalization.
+**"Explain the normal forms."**
+- **1NF:** each column holds a single atomic value. No lists in a cell and no repeating groups.
+- **2NF:** 1NF, plus every non-key column depends on the **whole** primary key, not just part of a composite key.
+- **3NF:** 2NF, plus no non-key column depends on another non-key column (no transitive dependency). For example, `city` should not depend on `zip` inside the orders table.
+
+Most OLTP schemas aim for 3NF and denormalize deliberately where history or read speed requires it.
 
 #### Practice task
 City changes after invoice A, then invoice B is issued. Cities?
@@ -152,7 +190,12 @@ City changes after invoice A, then invoice B is issued. Cities?
 ## Transactions
 
 ### I saved my address and immediately saw the old one. Why? {senior, id=anpjql}
-**Short answer:** **Replication lag**: the write went to the primary, the read went to an async **replica** that hasn't caught up. For read-your-writes, read from the primary for a short window or wait for the replica to reach the write's position.
+**Key terms**
+- **Primary / replica:** writes go to the primary, and replicas receive copies of the changes.
+- **Asynchronous replication:** the primary doesn't wait for replicas, so replicas can be behind (**replication lag**).
+- **Read-your-writes consistency:** a guarantee that a user always sees their own latest writes.
+
+**Answer:** **Replication lag**: the write went to the primary, the read went to an async **replica** that hasn't caught up. For read-your-writes, read from the primary for a short window or wait for the replica to reach the write's position.
 
 > [!remember] You **posted a letter** (primary) and checked your **friend's copy of the mailbox** (replica). It hasn't arrived there yet.
 
@@ -172,11 +215,13 @@ Save at position 105. Replica A is at 103, B at 106. Who can serve now?
 > [!check] The primary or B. A must catch up.
 
 ### Explain ACID with a money transfer. {basic, hot, id=hzi911}
-**Short answer:**
-- **A**tomic: debit + credit both happen or neither does.
-- **C**onsistent: rules hold (no negative balance).
-- **I**solated: others don't see half a transfer.
-- **D**urable: once committed, it survives a crash.
+**Definition:** **ACID** is the set of guarantees a database transaction provides:
+- **Atomicity:** all of the transaction's changes happen, or none do.
+- **Consistency:** the transaction moves the database from one valid state to another (constraints hold).
+- **Isolation:** concurrent transactions don't see each other's uncommitted, partial work.
+- **Durability:** once committed, changes survive crashes and power loss.
+
+**Answer:** Debit and credit in one transaction. A crash before commit rolls both back. After commit, both are permanent.
 
 > [!remember] Buying from a **vending machine**: either you get the drink **and** it takes the coin, or you get **both back**. Never coin gone, no drink.
 
@@ -201,7 +246,13 @@ COMMIT;
 > [!check] (100, 10) or (70, 40). Never anything else.
 
 ### What are isolation levels? Why did my report total change between queries? {senior, hot, id=16402f}
-**Short answer:** In **Read Committed** (Postgres default), **each statement** sees the latest commits, so two queries can disagree. Use **Repeatable Read** (one snapshot for the whole transaction) for consistent reports.
+**Definition:** An **isolation level** controls **what a transaction can see of other transactions' changes** while it runs. The SQL standard defines four levels, each preventing more anomalies:
+- **Read Uncommitted:** can see other transactions' uncommitted changes (*dirty reads*).
+- **Read Committed:** sees only committed data, but **each statement** may see newer commits (*non-repeatable reads*). This is the PostgreSQL default.
+- **Repeatable Read:** the transaction keeps seeing the same snapshot. This is the MySQL InnoDB default.
+- **Serializable:** results are as if transactions ran one at a time.
+
+**Answer:** The report ran under Read Committed, so a transfer that committed between its two queries changed the second result. Run the report in one Repeatable Read transaction.
 
 > [!remember] Read Committed = **looking out of the window twice**: things moved. Repeatable Read = **taking one photo** and reading everything from it.
 
@@ -224,7 +275,9 @@ A transfer commits between the report's queries. What should both queries see un
 > [!check] The state at the snapshot start.
 
 ### What is a deadlock, and how do you prevent it? {senior, id=1cxz4x}
-**Short answer:** Two transactions each hold a lock the other needs, so they wait forever. The DB kills one. Prevent it by **always locking in the same order** (by ID), keep transactions short, and **retry** the victim.
+**Definition:** A **deadlock** is when two or more transactions **each hold a lock the other needs**, so none can proceed. The database detects the cycle and aborts one of them (the *victim*) with an error.
+
+**Answer:** Always acquire locks in the **same order** (e.g. by ascending wallet ID), keep transactions short, and retry the aborted transaction.
 
 > [!remember] Two cars on a **narrow bridge** from both ends: nobody can move. Rule: **always enter from the north side first**.
 
@@ -248,7 +301,12 @@ Transfers 8→3 and 3→8 at once. Lock order?
 ## NoSQL & Redis
 
 ### SQL vs NoSQL — how do you choose? {mid, hot, id=gpg46x}
-**Short answer:** Choose by **consistency needs and access patterns**. **Relational** for cross-record rules, joins and transactions (orders, seats, money). **Document** for data read and written together with a flexible shape (a product catalogue, CMS content).
+**Definitions**
+- **SQL (relational) database:** stores data in tables with a fixed schema, relates them with foreign keys and joins, and supports multi-row ACID transactions (PostgreSQL, MySQL).
+- **NoSQL database:** a broad family of non-relational stores, usually with flexible schemas and built to scale out. Types: **document** (MongoDB), **key-value** (Redis, DynamoDB), **wide-column** (Cassandra), **graph** (Neo4j).
+- **Key difference:** relational databases are strongest at cross-record rules and ad-hoc queries. NoSQL databases are strongest when access patterns are known and data is read and written as one unit.
+
+**Answer:** Unique reservations across products need cross-record constraints and transactions, so start relational.
 
 > [!remember] SQL is a **filing cabinet with cross-references and a strict clerk**. A document DB is a **folder per customer**: grab everything at once, but rules across folders are on you.
 
@@ -269,7 +327,12 @@ A cart summary vs a globally unique seat claim. Which needs storage-level arbitr
 > [!check] The seat claim.
 
 ### Embed or reference in MongoDB? {mid, id=1k4xln}
-**Short answer:** **Embed** small, bounded data always read together (an address, the top 5 reviews). **Reference** large or unbounded data (all reviews). There's a 16 MB document limit and hot-write contention.
+**Key terms**
+- **Embedding:** storing related data **inside** the parent document (an array of subdocuments).
+- **Referencing:** storing related data in a separate collection and linking by ID.
+- **Unbounded array:** an embedded list that can grow without limit. MongoDB documents are capped at 16 MB.
+
+**Answer:** **Embed** small, bounded data always read together (an address, the top 5 reviews). **Reference** large or unbounded data (all reviews). There's a 16 MB document limit and hot-write contention.
 
 > [!remember] Keep your **ID card in your wallet** (embed). Keep your **photo albums at home** (reference).
 
@@ -289,7 +352,12 @@ Product page with average rating + 20 recent reviews. What's bounded?
 > [!check] The average and the 20-item preview. All reviews live separately.
 
 ### What should (and shouldn't) live only in Redis? {mid, hot, id=4zk8z7}
-**Short answer:** Redis is **in-memory** and can **evict** keys (by `maxmemory-policy`) or lose recent writes depending on persistence settings. Use it for **rebuildable** data (cache, sessions with fallback, rate limits). Keep **orders and payments** in a durable DB.
+**Key terms**
+- **In-memory store:** keeps data in RAM for speed. Data may be lost on restart depending on persistence settings (RDB snapshots, AOF).
+- **Eviction policy (`maxmemory-policy`):** what Redis deletes when memory is full (e.g. `allkeys-lru` removes least-recently-used keys).
+- **Cache miss:** the requested key isn't in the cache, so the app must load it from the source.
+
+**Answer:** Redis is **in-memory** and can **evict** keys (by `maxmemory-policy`) or lose recent writes depending on persistence settings. Use it for **rebuildable** data (cache, sessions with fallback, rate limits). Keep **orders and payments** in a durable DB.
 
 > [!remember] Redis is a **whiteboard**: fast and handy, but someone may wipe it. Contracts go in the **filing cabinet**.
 
@@ -309,7 +377,10 @@ Delete a product cache key and an order summary key. Next read?
 > [!check] Both are rebuilt from the database.
 
 ### Replication vs sharding? {senior, id=1y3r52}
-**Short answer:** **Replication** = copies of the same data (scales **reads**, gives HA). **Sharding** = splitting data by a key across servers (scales **writes** and storage). Sharding makes cross-shard joins and transactions hard. Pick the **shard key** carefully.
+**Definitions**
+- **Replication:** keeping **copies of the same data** on several servers. Writes go to the primary and are copied to replicas. It scales **reads** and provides failover.
+- **Sharding (horizontal partitioning):** **splitting the data** across servers by a shard key (e.g. `tenant_id`), so each server holds only part of it. It scales **writes** and storage.
+- **Key difference:** replicas all hold everything, while each shard holds a slice. Sharding makes cross-shard joins and transactions hard.
 
 > [!remember] Replication = **photocopying** the library so more people can read. Sharding = **splitting the library** into A–M and N–Z buildings so more people can *write*.
 
